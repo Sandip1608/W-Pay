@@ -1,15 +1,17 @@
 import crypto from "node:crypto";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { Request } from "express";
+import { createBook } from "../book";
 import { type Config, log } from "../config";
 import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
 import { createPoller } from "../poller";
 import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
-import { createRefunder, overpaymentRefundStroops } from "../refund";
+import { createRefunder, invoiceRefundStroops } from "../refund";
 import { createSettler, parseSplits, type Split, settledStroops } from "../settlement";
 import { encodeWAddress, fromStroops } from "../stellar";
 import { createWebhookDispatcher } from "../webhook";
 import { ApiError } from "./errors";
+import { createRateLimit } from "./rate-limit";
 
 export const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
 
@@ -23,9 +25,11 @@ export const hashKey = (apiKey: string): string => crypto.createHash("sha256").u
 export const createContext = (config: Config) => {
   const db = openDb(config.DB_PATH);
   const webhooks = createWebhookDispatcher(db, config.WEBHOOK_SECRET);
-  const settler = createSettler(db, config, webhooks);
-  const refunder = createRefunder(db, config, webhooks);
+  const book = createBook(db, config);
+  const settler = createSettler(db, config, webhooks, book);
+  const refunder = createRefunder(db, config, webhooks, book);
   const poller = createPoller(db, config, webhooks, {
+    onCredited: (eventId) => book.dispatch(eventId),
     onRefundQueued: (refundId) => refunder.dispatch(refundId),
     onStatusChange: (invoiceId, status) => {
       // Tabs are settled when they are closed, not when they are funded.
@@ -68,7 +72,7 @@ export const createContext = (config: Config) => {
     expectedAmount: fromStroops(row.expected_amount),
     receivedAmount: fromStroops(row.received_amount),
     settledAmount: fromStroops(settledStroops(settlements.filter((s) => s.status === "SENT"))),
-    unsettledAmount: fromStroops(BigInt(row.received_amount) - overpaymentRefundStroops(refunds) - settledStroops(settlements)),
+    unsettledAmount: fromStroops(BigInt(row.received_amount) - invoiceRefundStroops(refunds) - settledStroops(settlements)),
     refundedAmount: fromStroops(refunds.filter((r) => r.status === "SENT").reduce((sum, r) => sum + BigInt(r.amount), 0n)),
     fiat: row.fiat_amount ? { amount: row.fiat_amount, currency: row.fiat_currency, rate: row.fiat_rate } : null,
     expiresAt: row.expires_at,
@@ -142,6 +146,7 @@ export const createContext = (config: Config) => {
   };
 
   const rates = createRateProvider(config);
+  const limit = createRateLimit(config.RATE_LIMIT_PER_MINUTE);
 
   /** Asset contract for a code ("XLM") or an explicit contract id. */
   const resolveAsset = (code: string | undefined, contractId: string | undefined): string => {
@@ -267,6 +272,8 @@ export const createContext = (config: Config) => {
 
   return {
     rates,
+    limit,
+    book,
     resolveAsset,
     createInvoice,
     paywallMerchant,

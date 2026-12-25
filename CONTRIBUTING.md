@@ -79,10 +79,23 @@ Manual checks worth repeating after touching the poller:
 18. A tab pays out only what was spent; its unspent balance belongs to whoever funded it. Funding a tab never
     triggers `AUTO_SETTLE`.
 19. Tab tokens are stored as SHA-256 only, like API keys, and a tab is addressed by id *and* token.
+20. Money leaves the treasury for an invoice only through the contract's `settle` and `refund`, never through
+    `withdraw`. Every deposit of the invoice is credited first (`book.flush`); if that fails, nothing is sent.
+21. An invoice's payout terms are computed once (`book.termsFor`), stored in `invoices.terms`, and sent
+    unchanged with every credit. The contract refuses anything else, so never recompute them later.
+22. A credit's reference is the SHA-256 of the deposit's event id, so a retry is harmless. Never credit a
+    deposit that is not `MATCHED`.
+23. A merchant refund is reserved in the same SQLite transaction that works out what is refundable, and goes
+    only to an address that paid that invoice.
+24. x402 payments are checked and settled by `@x402/stellar`'s facilitator code. Do not re-implement its
+    checks, and only accept terms this server offered (`accepts`).
+25. Every transaction signed with the operator key goes through `withSigner`, one at a time.
+26. Each merchant's webhooks are signed with that merchant's own secret. It is returned once, at signup.
+27. An endpoint that needs no key and writes a row or submits a transaction calls `limit.check` first.
 
 ## Out of scope (do not add)
 
-More Soroban contracts beyond the minimal `contracts/treasury` sweep wallet, `M...` or memo matching, mainnet custody or key vaults,
+More Soroban contracts beyond `contracts/treasury`, `M...` or memo matching, mainnet custody or key vaults,
 Postgres/Redis/Docker, frontend frameworks.
 
 ## Conventions

@@ -9,6 +9,9 @@ import { createApp } from "../src/server";
 process.env.LOG_SILENT = "1";
 
 // The HTTP layer only: the app is served without starting the poller, so no network is needed.
+// A developer's .env must not change what these tests see: no operator key, so nothing is ever submitted.
+delete process.env.TREASURY_ADMIN_SECRET;
+delete process.env.DEMO_PAYER_SECRET;
 const TREASURY = StrKey.encodeContract(crypto.randomBytes(32));
 const USDC = StrKey.encodeContract(crypto.randomBytes(32));
 const FEE_ADDRESS = Keypair.random().publicKey();
@@ -454,8 +457,143 @@ test("prepaid tab: fund once, pay per request with no transaction, refund what i
   await server.refunder.idle();
 });
 
-test("a tab opener can name the refund address, and it must be a real address", async () => {
-  const mine = Keypair.random().publicKey();
-  assert.equal((await call("POST", "/api/tabs", { refundAddress: mine })).json.refundAddress, mine);
-  assert.equal((await call("POST", "/api/tabs", { refundAddress: "nope" })).status, 400);
+test("merchant refund: only to an address that paid, only up to what is still refundable", async () => {
+  const m = await signup("Refund Shop");
+  const inv = (await call("POST", "/api/invoices", { orderRef: "R-1", asset: "XLM", expectedAmount: "3" }, m.apiKey)).json;
+  const refund = (body: unknown, key = m.apiKey) => call("POST", `/api/invoices/${inv.id}/refund`, body, key);
+
+  const none = await refund({});
+  assert.deepEqual([none.status, none.json.code], [409, "NOTHING_TO_REFUND"]);
+
+  const payer = Keypair.random().publicKey();
+  server.db.insertEvent({
+    id: "0000000000000007-0000000001",
+    invoice_id: inv.id,
+    match: "MATCHED",
+    tx_hash: "cd".repeat(32),
+    ledger: 7,
+    ledger_closed_at: new Date().toISOString(),
+    asset_contract_id: inv.assetContractId,
+    from_address: payer,
+    amount: "30000000",
+    to_muxed_id: inv.muxedId,
+  });
+  server.db.updateInvoice(inv.id, "30000000", "PAID");
+
+  const stranger = await refund({ to: Keypair.random().publicKey() });
+  assert.deepEqual([stranger.status, stranger.json.code], [400, "NOT_A_PAYER"]);
+  const tooMuch = await refund({ amount: "3.0000001" });
+  assert.deepEqual([tooMuch.status, tooMuch.json.code], [409, "EXCEEDS_REFUNDABLE"]);
+  assert.equal((await refund({}, (await signup("Other Shop")).apiKey)).status, 404);
+
+  const part = await refund({ amount: "1.25" });
+  assert.equal(part.status, 202);
+  assert.deepEqual([part.json.reason, part.json.amount, part.json.to], ["MERCHANT", "1.25", payer]);
+  // What is reserved for a refund can be neither refunded again nor paid out.
+  const rest = await refund({ amount: "1.7500001" });
+  assert.deepEqual([rest.status, rest.json.code], [409, "EXCEEDS_REFUNDABLE"]);
+  assert.equal((await call("GET", `/api/invoices/${inv.id}`, undefined, m.apiKey)).json.unsettledAmount, "1.75");
+  await server.refunder.idle();
+});
+
+test("each merchant's webhooks are signed with that merchant's own secret", async () => {
+  const signupFull = async (name: string) =>
+    (await call("POST", "/api/merchants", { name, payoutAddress: Keypair.random().publicKey() })).json;
+  const a = await signupFull("Secret A");
+  const b = await signupFull("Secret B");
+  assert.match(a.webhookSecret, /^whsec_[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(a.webhookSecret, b.webhookSecret);
+  assert.equal((await call("GET", "/api/merchants/me", undefined, a.apiKey)).json.webhookSecret, undefined);
+
+  const inv = (
+    await call(
+      "POST",
+      "/api/invoices",
+      { orderRef: "W-1", asset: "XLM", expectedAmount: "1", webhookUrl: `${base}/api/demo-webhook` },
+      a.apiKey,
+    )
+  ).json;
+  const id = server.webhooks.enqueue(inv.id, `${base}/api/demo-webhook`, { type: "invoice.status_changed", invoice: { id: inv.id } });
+  const row = server.db.getDelivery(id);
+  assert.ok(row);
+  const sign = (secret: string) => `sha256=${crypto.createHmac("sha256", secret).update(row.payload).digest("hex")}`;
+  assert.equal(row.signature, sign(a.webhookSecret));
+  assert.notEqual(row.signature, sign(b.webhookSecret));
+  assert.notEqual(row.signature, sign(config.WEBHOOK_SECRET));
+
+  // The demo receiver accepts it only with the right merchant's signature.
+  const deliver = async (signature: string) =>
+    (
+      await fetch(`${base}/api/demo-webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-signature-256": signature },
+        body: row.payload,
+      })
+    ).status;
+  assert.deepEqual([await deliver(row.signature), await deliver(sign(b.webhookSecret))], [200, 401]);
+});
+
+test("the unpaid 402 also carries a standard x402 v2 challenge", async () => {
+  const res = await fetch(`${base}/api/paywall/premium`);
+  assert.equal(res.status, 402);
+  const challenge = JSON.parse(Buffer.from(res.headers.get("payment-required") ?? "", "base64").toString("utf8"));
+  assert.equal(challenge.x402Version, 2);
+  assert.equal(challenge.resource.url, `${base}/api/paywall/premium`);
+  assert.deepEqual(
+    challenge.accepts.map((a: Record<string, unknown>) => [a.scheme, a.network, a.asset, a.amount, a.payTo]),
+    [
+      ["exact", "stellar:testnet", USDC, "100000", TREASURY],
+      ["exact", "stellar:testnet", config.DEMO_ASSET_CONTRACT_ID, "500000", TREASURY],
+    ],
+  );
+  assert.ok(challenge.accepts.every((a: { extra: { areFeesSponsored: boolean } }) => a.extra.areFeesSponsored === true));
+
+  const pay = async (payload: unknown) => {
+    const header = typeof payload === "string" ? payload : Buffer.from(JSON.stringify(payload)).toString("base64");
+    const r = await fetch(`${base}/api/paywall/premium`, { headers: { "payment-signature": header } });
+    const receipt = r.headers.get("payment-response");
+    return { status: r.status, receipt: receipt ? JSON.parse(Buffer.from(receipt, "base64").toString("utf8")) : null };
+  };
+  // Unreadable, wrong version, and terms the resource never offered: none of them reaches the chain.
+  assert.equal((await pay("@@not-base64-json@@")).status, 400);
+  assert.equal((await pay({ x402Version: 1, accepted: challenge.accepts[0], payload: {} })).status, 400);
+  const cheap = await pay({ x402Version: 2, accepted: { ...challenge.accepts[0], amount: "1" }, payload: { transaction: "AAAA" } });
+  assert.deepEqual([cheap.status, cheap.receipt.success, cheap.receipt.errorReason], [402, false, "invalid_payment_requirements"]);
+  const elsewhere = await pay({
+    x402Version: 2,
+    accepted: { ...challenge.accepts[0], payTo: FEE_ADDRESS },
+    payload: { transaction: "AAAA" },
+  });
+  assert.equal(elsewhere.status, 402);
+  const junk = await pay({ x402Version: 2, accepted: challenge.accepts[0], payload: { transaction: "AAAA" } });
+  assert.deepEqual([junk.status, junk.receipt.success], [402, false]);
+});
+
+test("keyless endpoints are rate limited per client", async () => {
+  const limited = createApp(
+    loadConfig({
+      TREASURY_CONTRACT_ID: TREASURY,
+      DB_PATH: ":memory:",
+      STELLAR_RPC_URL: "http://127.0.0.1:9",
+      PLATFORM_FEE_ADDRESS: FEE_ADDRESS,
+      RATE_LIMIT_PER_MINUTE: "3",
+    }),
+  );
+  const srv = await new Promise<ReturnType<typeof limited.app.listen>>((r) => {
+    const s = limited.app.listen(0, "127.0.0.1", () => r(s));
+  });
+  try {
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const open = () => fetch(`${url}/api/tabs`, { method: "POST" });
+    assert.deepEqual([(await open()).status, (await open()).status, (await open()).status], [201, 201, 201]);
+    const fourth = await open();
+    assert.equal(fourth.status, 429);
+    assert.equal(((await fourth.json()) as { code: string }).code, "RATE_LIMITED");
+    assert.ok(Number(fourth.headers.get("retry-after")) >= 1);
+    // Another group of endpoints has its own allowance.
+    assert.equal((await fetch(`${url}/api/paywall/premium`)).status, 402);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+    limited.db.close();
+  }
 });

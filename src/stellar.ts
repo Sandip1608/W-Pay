@@ -1,4 +1,5 @@
 import {
+  Account,
   Address,
   BASE_FEE,
   Contract,
@@ -109,6 +110,16 @@ export interface TxResult {
 // One key = one sequence number: serialize submissions per signer so concurrent requests cannot collide.
 const signerQueues = new Map<string, Promise<unknown>>();
 
+/** Runs `task` after everything already queued for that signing account, so sequence numbers never clash. */
+export const withSigner = <T>(publicKey: string, task: () => Promise<T>): Promise<T> => {
+  const next = (signerQueues.get(publicKey) ?? Promise.resolve()).then(task, task);
+  signerQueues.set(
+    publicKey,
+    next.catch(() => undefined),
+  );
+  return next;
+};
+
 /** Simulate, sign and submit a single contract invocation, then wait for it to be included. */
 const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Operation, what: string): Promise<TxResult> => {
   const signer = Keypair.fromSecret(secret);
@@ -139,12 +150,7 @@ const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Ope
     return { txHash: sent.hash, ledger: result.ledger, from };
   };
 
-  const next = (signerQueues.get(from) ?? Promise.resolve()).then(run, run);
-  signerQueues.set(
-    from,
-    next.catch(() => undefined),
-  );
-  return next;
+  return withSigner(from, run);
 };
 
 /* ───────────────────────── testnet payer ───────────────────────── */
@@ -199,7 +205,7 @@ export interface WithdrawParams extends NetworkParams {
   stroops: bigint;
 }
 
-/** Treasury `withdraw(token, to, amount)`, authorised by the treasury admin key. */
+/** Treasury `withdraw(token, to, amount)`: reaches only money that is not credited to any invoice. */
 export const submitTreasuryWithdraw = async (p: WithdrawParams): Promise<TxResult> => {
   if (!isValidPayoutAddress(p.to))
     throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
@@ -217,34 +223,120 @@ export const submitTreasuryWithdraw = async (p: WithdrawParams): Promise<TxResul
   );
 };
 
-export interface PayoutParams extends NetworkParams {
+/* ───────────────────────── the treasury's on-chain book ─────────────────────────
+ * The contract records, per invoice id, who gets paid and how much has been credited, paid out
+ * and refunded. These calls are the only ways credited money can leave it. */
+
+export interface TreasuryParams extends NetworkParams {
+  /** The treasury's operator key (the admin, unless another key was appointed). */
   adminSecret: string;
   treasuryContractId: string;
-  assetContractId: string;
-  payments: { to: string; stroops: bigint }[];
 }
 
-/** Treasury `payout(token, [(to, amount)...])`: every recipient is paid in one transaction, or none is. */
-export const submitTreasuryPayout = async (p: PayoutParams): Promise<TxResult> => {
-  if (p.payments.length === 0) throw new StellarError("INVALID_AMOUNT", "payout needs at least one recipient");
-  for (const pay of p.payments) {
-    if (!isValidPayoutAddress(pay.to))
+/** `(recipient, basis points)` pairs that add up to 10 000; the first one also gets the rounding. */
+export interface PayoutTerm {
+  to: string;
+  bps: number;
+  label: string;
+}
+
+const u64 = (id: bigint | string): xdr.ScVal => nativeToScVal(BigInt(id), { type: "u64" });
+const i128 = (stroops: bigint): xdr.ScVal => nativeToScVal(stroops, { type: "i128" });
+// Vec<(Address, u32)>: a tuple is a two-element vec.
+const termsScVal = (terms: PayoutTerm[]): xdr.ScVal =>
+  xdr.ScVal.scvVec(terms.map((t) => xdr.ScVal.scvVec([new Address(t.to).toScVal(), nativeToScVal(t.bps, { type: "u32" })])));
+
+/**
+ * Treasury `credit`: attests that `from` deposited `stroops` for invoice `muxedId`, and on the
+ * first credit of an invoice writes its payout terms. `reference` (32 bytes) identifies the
+ * deposit; the contract ignores a reference it has already credited, so this is safe to retry.
+ */
+export const submitTreasuryCredit = async (
+  p: TreasuryParams & { muxedId: string; assetContractId: string; terms: PayoutTerm[]; from: string; stroops: bigint; reference: Buffer },
+): Promise<TxResult> => {
+  for (const t of p.terms) {
+    if (!isValidPayoutAddress(t.to))
       throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
-    if (pay.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amounts must be positive");
   }
   return submitInvocation(
     p,
     p.adminSecret,
     new Contract(p.treasuryContractId).call(
-      "payout",
+      "credit",
+      u64(p.muxedId),
       new Address(p.assetContractId).toScVal(),
-      // Vec<(Address, i128)>: a tuple is a two-element vec.
-      xdr.ScVal.scvVec(
-        p.payments.map((pay) => xdr.ScVal.scvVec([new Address(pay.to).toScVal(), nativeToScVal(pay.stroops, { type: "i128" })])),
-      ),
+      termsScVal(p.terms),
+      new Address(p.from).toScVal(),
+      i128(p.stroops),
+      xdr.ScVal.scvBytes(p.reference),
     ),
-    "treasury payout (is the treasury deployed, is this key its admin, can every recipient hold the asset?)",
+    "treasury credit (is the treasury upgraded to the version with on-chain terms, and is this key its operator?)",
   );
+};
+
+/** Treasury `settle(id, amount)`: pays the invoice's recorded recipients in their recorded shares. */
+export const submitTreasurySettle = async (p: TreasuryParams & { muxedId: string; stroops: bigint }): Promise<TxResult> => {
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amount must be positive");
+  return submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call("settle", u64(p.muxedId), i128(p.stroops)),
+    "treasury settle (was the deposit credited, and can every recipient hold the asset?)",
+  );
+};
+
+/** Treasury `refund(id, to, amount)`: only to an address that paid that invoice, at most what it paid. */
+export const submitTreasuryRefund = async (p: TreasuryParams & { muxedId: string; to: string; stroops: bigint }): Promise<TxResult> => {
+  if (!isValidPayoutAddress(p.to))
+    throw new StellarError("INVALID_PAYOUT_ADDRESS", "refund address must be a G... account or C... contract");
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "refund amount must be positive");
+  return submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call("refund", u64(p.muxedId), new Address(p.to).toScVal(), i128(p.stroops)),
+    "treasury refund (did this address pay this invoice, and that much?)",
+  );
+};
+
+export interface OnChainInvoice {
+  token: string;
+  recipients: { to: string; bps: number }[];
+  credited: bigint;
+  paidOut: bigint;
+  refunded: bigint;
+}
+
+/** Reads the treasury's own record of an invoice (a simulated call: no transaction, no key). */
+export const readTreasuryInvoice = async (
+  p: NetworkParams & { treasuryContractId: string; muxedId: string },
+): Promise<OnChainInvoice | undefined> => {
+  const server = new rpc.Server(p.rpcUrl, { timeout: 20_000, allowHttp: p.rpcUrl.startsWith("http://") });
+  // Any well-formed account works as the source of a simulation; this one is the all-zero key.
+  const source = new Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
+  const tx = new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase: p.networkPassphrase })
+    .addOperation(new Contract(p.treasuryContractId).call("invoice", u64(p.muxedId)))
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    throw new StellarError(
+      "SIMULATION_FAILED",
+      "could not read the invoice from the treasury contract",
+      "error" in sim ? sim.error : undefined,
+    );
+  }
+  const value = scValToNative(sim.result.retval) as
+    | { token: string; recipients: [string, number][]; credited: bigint; paid_out: bigint; refunded: bigint }
+    | null
+    | undefined;
+  if (!value) return undefined;
+  return {
+    token: value.token,
+    recipients: value.recipients.map(([to, bps]) => ({ to, bps })),
+    credited: value.credited,
+    paidOut: value.paid_out,
+    refunded: value.refunded,
+  };
 };
 
 /* ───────────────────────── payments signed by the payer's own wallet ───────────────────────── */

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RefundRow, SettlementRow } from "../src/db";
-import { overpaymentRefundStroops } from "../src/refund";
+import { invoiceRefundStroops as overpaymentRefundStroops } from "../src/refund";
 import { settledStroops, splitPayout } from "../src/settlement";
 
 const row = (amount: string, status: SettlementRow["status"]): SettlementRow => ({

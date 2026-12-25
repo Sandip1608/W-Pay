@@ -56,6 +56,10 @@ const envSchema = z.object({
     .transform((v) => (v ? v : undefined)),
   // How long a fiat-priced invoice keeps its exchange rate when no expiry is given.
   FIAT_RATE_LOCK_MINUTES: z.coerce.number().positive().default(15),
+  // Price of the same response for standard x402 clients, which pay USDC unless told otherwise.
+  X402_PRICE_USDC: z.string().default("0.01"),
+  // Requests per minute and per client on the endpoints that need no API key. 0 switches it off.
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(60),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

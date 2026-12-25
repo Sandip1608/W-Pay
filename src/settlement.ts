@@ -1,7 +1,8 @@
+import type { Book } from "./book";
 import { type Config, log } from "./config";
 import type { Db, InvoiceRow, SettlementRow } from "./db";
-import { overpaymentRefundStroops } from "./refund";
-import { fromStroops, StellarError, submitTreasuryPayout } from "./stellar";
+import { invoiceRefundStroops } from "./refund";
+import { fromStroops, type PayoutTerm, StellarError, submitTreasurySettle } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 export class SettlementError extends Error {
@@ -33,28 +34,56 @@ export interface PayoutLine {
 }
 
 /**
- * Divides a payout: platform fee and each split take floor(amount × bps / 10000); the merchant
- * gets the remainder, so nothing is lost to rounding. Zero lines are dropped and lines to the
- * same address are merged.
+ * Who shares an invoice's payouts, as basis points adding up to 10 000. The merchant comes first
+ * and takes whatever the platform fee and the splits leave; shares to the same address are merged.
+ * These are the terms written to the treasury contract, which then enforces them.
  */
-export const splitPayout = (amount: bigint, merchantAddress: string, splits: Split[], fee?: { to: string; bps: number }): PayoutLine[] => {
-  const lines: PayoutLine[] = [];
+export const payoutTerms = (merchantAddress: string, splits: Split[], fee?: { to: string; bps: number }): PayoutTerm[] => {
+  const others = [...(fee && fee.bps > 0 ? [{ to: fee.to, bps: fee.bps, label: "platform fee" }] : []), ...splits];
+  const merged = new Map<string, PayoutTerm>();
+  let rest = 10_000;
+  for (const part of others) {
+    if (part.bps <= 0) continue;
+    rest -= part.bps;
+    const prev = merged.get(part.to);
+    const label = part.label ?? "split";
+    merged.set(
+      part.to,
+      prev ? { to: part.to, bps: prev.bps + part.bps, label: `${prev.label} + ${label}` } : { to: part.to, bps: part.bps, label },
+    );
+  }
+  if (rest < 0) throw new SettlementError("INVALID_SPLITS", "splits and platform fee add up to more than 100%");
+  const own = merged.get(merchantAddress);
+  merged.delete(merchantAddress);
+  const merchantBps = rest + (own?.bps ?? 0);
+  return [
+    ...(merchantBps > 0 ? [{ to: merchantAddress, bps: merchantBps, label: own ? `merchant + ${own.label}` : "merchant" }] : []),
+    ...merged.values(),
+  ];
+};
+
+/**
+ * Divides an amount by the terms exactly as the treasury contract does: every recipient after
+ * the first gets floor(amount × bps / 10000) and the first gets the rest, so nothing is lost to
+ * rounding. Zero lines are dropped.
+ */
+export const payoutLines = (amount: bigint, terms: PayoutTerm[]): PayoutLine[] => {
+  const [first, ...others] = terms;
+  if (!first) throw new SettlementError("INVALID_SPLITS", "payout terms are empty");
   let rest = amount;
-  for (const part of [...(fee && fee.bps > 0 ? [{ to: fee.to, bps: fee.bps, label: "platform fee" }] : []), ...splits]) {
-    const share = (amount * BigInt(part.bps)) / 10_000n;
+  const lines: PayoutLine[] = [];
+  for (const t of others) {
+    const share = (amount * BigInt(t.bps)) / 10_000n;
     if (share <= 0n) continue;
-    lines.push({ to: part.to, amount: share, label: part.label ?? "split" });
+    lines.push({ to: t.to, amount: share, label: t.label });
     rest -= share;
   }
-  if (rest < 0n) throw new SettlementError("INVALID_SPLITS", "splits and platform fee add up to more than 100%");
-  if (rest > 0n) lines.unshift({ to: merchantAddress, amount: rest, label: "merchant" });
-  const merged = new Map<string, PayoutLine>();
-  for (const l of lines) {
-    const prev = merged.get(l.to);
-    merged.set(l.to, prev ? { to: l.to, amount: prev.amount + l.amount, label: `${prev.label} + ${l.label}` } : l);
-  }
-  return [...merged.values()];
+  if (rest > 0n) lines.unshift({ to: first.to, amount: rest, label: first.label });
+  return lines;
 };
+
+export const splitPayout = (amount: bigint, merchantAddress: string, splits: Split[], fee?: { to: string; bps: number }): PayoutLine[] =>
+  payoutLines(amount, payoutTerms(merchantAddress, splits, fee));
 
 export const parseSplits = (json: string | null): Split[] => (json ? (JSON.parse(json) as Split[]) : []);
 
@@ -63,7 +92,7 @@ export const parseSplits = (json: string | null): Split[] => (json ? (JSON.parse
  * the pooled treasury to the merchant (and any split recipients) in one atomic transaction. Settlement never changes invoice status: that only follows
  * on-chain deposits seen by the poller.
  */
-export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatcher) => {
+export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
 
   const settle = async (invoiceId: string): Promise<SettlementRow> => {
@@ -80,15 +109,11 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
       const earned =
         invoice.kind === "tab"
           ? BigInt(db.getTab(invoice.id)?.spent ?? "0")
-          : BigInt(invoice.received_amount) - overpaymentRefundStroops(db.refundsForInvoices([invoice.id]));
+          : BigInt(invoice.received_amount) - invoiceRefundStroops(db.refundsForInvoices([invoice.id]));
       const amount = earned - settledStroops(db.settlementsForInvoices([invoice.id]));
       if (amount <= 0n) throw new SettlementError("NOTHING_TO_SETTLE", "everything received on this invoice was already paid out");
-      const lines = splitPayout(
-        amount,
-        merchant.payout_address,
-        parseSplits(invoice.splits),
-        config.PLATFORM_FEE_ADDRESS ? { to: config.PLATFORM_FEE_ADDRESS, bps: config.PLATFORM_FEE_BPS } : undefined,
-      );
+      // The same terms the contract holds for this invoice, so the breakdown recorded here is what it pays.
+      const lines = payoutLines(amount, book.termsFor(invoice));
       const breakdown = JSON.stringify(lines.map((l) => ({ to: l.to, amount: l.amount.toString(), label: l.label })));
       return {
         id: db.insertSettlement(invoice.id, amount.toString(), merchant.payout_address, breakdown),
@@ -100,13 +125,20 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
     });
 
     try {
-      const tx = await submitTreasuryPayout({
+      // The contract pays only money it has on record for this invoice: make sure it is recorded.
+      await book.flush(invoiceId).catch((err: unknown) => {
+        throw new StellarError(
+          "CREDIT_FAILED",
+          `deposit could not be recorded in the treasury contract: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+      const tx = await submitTreasurySettle({
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
         adminSecret,
         treasuryContractId: config.TREASURY_CONTRACT_ID,
-        assetContractId: reserved.invoice.asset_contract_id,
-        payments: reserved.lines.map((l) => ({ to: l.to, stroops: l.amount })),
+        muxedId: reserved.invoice.muxed_id,
+        stroops: reserved.amount,
       });
       db.updateSettlement(reserved.id, "SENT", tx.txHash, null);
       log("info", "invoice settled", {
@@ -151,7 +183,9 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
       // is not paid twice, and leave it for a human to check.
       const definite =
         err instanceof StellarError &&
-        ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS"].includes(err.code);
+        ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS", "CREDIT_FAILED"].includes(
+          err.code,
+        );
       if (definite) db.updateSettlement(reserved.id, "FAILED", null, message);
       log("error", "settlement failed", { invoiceId, settlementId: reserved.id, error: message, released: definite });
       throw new SettlementError(

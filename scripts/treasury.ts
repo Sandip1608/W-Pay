@@ -2,8 +2,9 @@
  * Treasury contract ops against the configured network (testnet by default).
  *
  *   tsx scripts/treasury.ts deploy              upload wasm + deploy at TREASURY_CONTRACT_ID (idempotent)
+ *   tsx scripts/treasury.ts upgrade             upload the built wasm and switch the deployed treasury to it (admin)
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
- *   tsx scripts/treasury.ts withdraw <amount> [to]   admin sweep (default: back to the demo payer)
+ *   tsx scripts/treasury.ts withdraw <amount> [to]   move money NOT credited to any invoice (default: to the demo payer)
  *
  * The deployer and admin are the DEMO_PAYER_SECRET account. The deploy uses salt
  * sha256("w-pay-treasury-v2"), so the contract lands on the address `npm run setup` derived.
@@ -109,8 +110,21 @@ if (cmd === "deploy") {
   }
   console.log(`   admin   ${String(await view("admin"))}`);
   console.log(`   balance ${fromStroops(await balance())}`);
+} else if (cmd === "upgrade") {
+  const wasm = fs.readFileSync(WASM);
+  const wasmHash = hash(wasm);
+  console.log(`▸ upload wasm (${wasm.length} bytes, hash ${Buffer.from(wasmHash).toString("hex")})`);
+  await submit(Operation.uploadContractWasm({ wasm }));
+  console.log(`▸ upgrade ${treasury}`);
+  await submit(new Contract(treasury).call("upgrade", xdr.ScVal.scvBytes(Buffer.from(wasmHash))));
+  const asset = new Address(config.DEMO_ASSET_CONTRACT_ID).toScVal();
+  console.log(`✓ upgraded: operator ${String(await view("operator"))}`);
+  console.log(
+    `   balance ${fromStroops(await balance())}, credited to invoices ${fromStroops((await view("allocated", asset)) as bigint)}`,
+  );
 } else if (cmd === "balance") {
-  console.log(fromStroops(await balance()));
+  const asset = new Address(config.DEMO_ASSET_CONTRACT_ID).toScVal();
+  console.log(`${fromStroops(await balance())} (credited to invoices: ${fromStroops((await view("allocated", asset)) as bigint)})`);
 } else if (cmd === "withdraw") {
   const amount = toStroops(rest[0] ?? "");
   const to = rest[1] ?? admin.publicKey();
@@ -128,6 +142,6 @@ if (cmd === "deploy") {
   console.log(`✓ treasury balance ${fromStroops(before)} -> ${fromStroops(after)}`);
   if (before - after !== amount) throw new Error("balance delta does not equal the withdrawn amount");
 } else {
-  console.error("usage: tsx scripts/treasury.ts deploy | balance | withdraw <amount> [to]");
+  console.error("usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to]");
   process.exit(1);
 }

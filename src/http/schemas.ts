@@ -110,7 +110,9 @@ export const createLinkSchema = z.object({
   webhookUrl: createInvoiceSchema.shape.webhookUrl,
 });
 
-export const openTabSchema = z.object({
-  // Where the unused balance goes when the tab is closed. Default: the first address that funds it.
-  refundAddress: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address").optional(),
+export const refundSchema = z.object({
+  // Default: everything still refundable to that payer.
+  amount: amountSchema.optional(),
+  // Default: the address of the latest payment. Must be an address that paid this invoice.
+  to: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address").optional(),
 });

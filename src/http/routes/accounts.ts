@@ -4,7 +4,7 @@ import type { InvoiceRow, PaymentLinkRow, TabRow } from "../../db";
 import { fromStroops } from "../../stellar";
 import { type AppContext, hashKey } from "../context";
 import { ApiError, parse } from "../errors";
-import { createDepositAddressSchema, createLinkSchema, limitSchema, openTabSchema } from "../schemas";
+import { createDepositAddressSchema, createLinkSchema, limitSchema } from "../schemas";
 
 /**
  * The three things a W... address can be besides a one-off invoice:
@@ -15,7 +15,8 @@ import { createDepositAddressSchema, createLinkSchema, limitSchema, openTabSchem
 type InvoiceDto = ReturnType<AppContext["invoiceDto"]>;
 
 export const accountsRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, refunder, settler, assetCode, auth, invoiceDto, invoiceDtos, resolveAsset, createInvoice, paywallMerchant } = ctx;
+  const { config, db, refunder, settler, limit, assetCode, auth, invoiceDto, invoiceDtos, resolveAsset, createInvoice, paywallMerchant } =
+    ctx;
 
   /* ───────────── customer deposit addresses ───────────── */
 
@@ -100,6 +101,7 @@ export const accountsRoutes = (app: Router, ctx: AppContext): void => {
 
   // Opening the link creates that visitor's own invoice and sends them to its checkout.
   app.get("/l/:id", async (req, res) => {
+    limit.check(req, res, "link");
     const link = db.getLink(req.params.id);
     if (!link?.active) throw new ApiError(404, "LINK_NOT_FOUND", "this payment link does not exist or was switched off");
     const invoice = await createInvoice(link.merchant_id, {
@@ -157,14 +159,14 @@ export const accountsRoutes = (app: Router, ctx: AppContext): void => {
   };
 
   app.post("/api/tabs", async (req, res) => {
-    const body = parse(openTabSchema, req.body ?? {});
+    limit.check(req, res, "tab");
     const invoice = await createInvoice(paywallMerchant().id, {
       kind: "tab",
       orderRef: "prepaid tab",
       assetContractId: config.DEMO_ASSET_CONTRACT_ID,
     });
     const token = `wtab_${crypto.randomBytes(24).toString("base64url")}`;
-    db.insertTab(invoice.id, hashKey(token), body.refundAddress ?? null);
+    db.insertTab(invoice.id, hashKey(token), null);
     const tab = db.getTab(invoice.id);
     if (!tab) throw new ApiError(500, "INTERNAL_ERROR", "tab could not be created");
     // The token is shown once; only its hash is kept.
@@ -185,8 +187,15 @@ export const accountsRoutes = (app: Router, ctx: AppContext): void => {
       const fresh = db.getInvoice(invoice.id);
       const firstDeposit = db.eventsForInvoices([invoice.id])[0];
       if (!tab || !fresh || !firstDeposit) return undefined; // never funded: nothing to return
-      const left = BigInt(fresh.received_amount) - BigInt(tab.spent);
-      if (left <= 0n || !tab.refund_address) return undefined;
+      if (!tab.refund_address) return undefined;
+      // The contract returns money only to an address that paid, and never more than it paid.
+      const funded = db
+        .eventsForInvoices([invoice.id])
+        .filter((e) => e.from_address === tab.refund_address)
+        .reduce((sum, e) => sum + BigInt(e.amount), 0n);
+      const unspent = BigInt(fresh.received_amount) - BigInt(tab.spent);
+      const left = unspent < funded ? unspent : funded;
+      if (left <= 0n) return undefined;
       // A tab's deposits never get automatic refunds, so its first deposit event is free to carry this one.
       return db.insertRefund({
         event_id: firstDeposit.id,

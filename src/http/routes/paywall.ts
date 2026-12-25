@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { Request, Router } from "express";
 import type { InvoiceRow } from "../../db";
 import { encodeWAddress, fromStroops, toStroops } from "../../stellar";
+import { createX402, PAYMENT_REQUIRED_HEADER, PAYMENT_RESPONSE_HEADER, PAYMENT_SIGNATURE_HEADER, X402Error } from "../../x402";
 import { type AppContext, EXPLORER_TX, hashKey } from "../context";
 import { ApiError } from "../errors";
 
@@ -13,7 +14,7 @@ import { ApiError } from "../errors";
  * Every request is its own invoice, so payment and request are tied together by the address alone.
  */
 export const paywallRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, poller, assetCode, isExpired, paywallMerchant } = ctx;
+  const { config, db, poller, limit, assetCode, isExpired, paywallMerchant } = ctx;
 
   const PAYWALL_RESOURCE = "premium";
   const PAYWALL_HEADER = "X-Payment-Invoice";
@@ -37,9 +38,70 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
     });
   };
 
-  app.get(`/api/paywall/${PAYWALL_RESOURCE}`, (req, res) => {
+  const x402 = createX402(config);
+  const resourceUrl = (req: Request): string => `${req.protocol}://${req.get("host") ?? "localhost"}/api/paywall/${PAYWALL_RESOURCE}`;
+  // x402 clients running in a browser must be able to read and send the payment headers.
+  app.use(`/api/paywall/${PAYWALL_RESOURCE}`, (req, res, next) => {
+    res.set({
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": `${PAYMENT_REQUIRED_HEADER}, ${PAYMENT_RESPONSE_HEADER}`,
+      "access-control-allow-headers": `${PAYMENT_SIGNATURE_HEADER}, Content-Type, Authorization, ${PAYWALL_HEADER}`,
+    });
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.get(`/api/paywall/${PAYWALL_RESOURCE}`, async (req, res) => {
     const merchant = paywallMerchant();
     const presented = req.header(PAYWALL_HEADER) ?? (typeof req.query.invoice === "string" ? req.query.invoice : undefined);
+
+    // Standard x402: the payment is carried by the request itself and settled before answering.
+    const signature = req.header(PAYMENT_SIGNATURE_HEADER);
+    if (signature !== undefined) {
+      limit.check(req, res, "x402");
+      if (!x402) throw new ApiError(501, "X402_NOT_AVAILABLE", "x402 is offered on Stellar testnet and mainnet only");
+      try {
+        const settled = await x402.settle(signature);
+        res.set(
+          PAYMENT_RESPONSE_HEADER,
+          x402.responseHeader({ success: true, transaction: settled.transaction, network: settled.network, payer: settled.payer }),
+        );
+        res.json({
+          resource: PAYWALL_RESOURCE,
+          data: {
+            latestLedger: poller.status().latestLedger,
+            treasuryContractId: config.TREASURY_CONTRACT_ID,
+            note: "This response was paid with a standard x402 payment (scheme exact, Stellar).",
+            servedAt: new Date().toISOString(),
+          },
+          paidWith: {
+            protocol: "x402",
+            amount: fromStroops(settled.amount),
+            asset: assetCode(settled.asset),
+            from: settled.payer ?? null,
+            txHash: settled.transaction,
+            explorerUrl: `${EXPLORER_TX}${settled.transaction}`,
+          },
+        });
+      } catch (err) {
+        if (!(err instanceof X402Error)) throw err;
+        const failure = {
+          success: false,
+          errorReason: err.reason,
+          errorMessage: err.message,
+          transaction: "",
+          network: x402.network,
+          payer: err.payer,
+        };
+        res.set(PAYMENT_RESPONSE_HEADER, x402.responseHeader(failure));
+        if (err.status === 402) res.set(PAYMENT_REQUIRED_HEADER, x402.requiredHeader(resourceUrl(req), err.message));
+        res.status(err.status).json({ code: err.reason, message: err.message });
+      }
+      return;
+    }
 
     // Prepaid: a funded tab pays for the response with no transaction and no waiting.
     const authz = req.header("authorization");
@@ -122,6 +184,8 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
       return;
     }
 
+    // Each unpaid request allocates an address: cap how fast one client can ask for them.
+    limit.check(req, res, "challenge");
     const id = crypto.randomUUID();
     const muxedId = crypto.randomBytes(8).readBigUInt64BE() || 1n;
     db.transaction(() => {
@@ -140,6 +204,8 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
     });
     const invoice = db.getInvoice(id);
     if (!invoice) throw new ApiError(500, "INTERNAL_ERROR", "payment request could not be created");
+    // The same 402 also speaks x402, for clients that pay inside the request instead.
+    if (x402) res.set(PAYMENT_REQUIRED_HEADER, x402.requiredHeader(resourceUrl(req)));
     throw paymentRequired(
       req,
       invoice,

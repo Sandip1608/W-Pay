@@ -6,7 +6,19 @@ export type InvoiceStatus = "PENDING" | "UNDERPAID" | "PAID" | "OVERPAID";
 export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
 export type SettlementStatus = "PENDING" | "SENT" | "FAILED";
 export type EventMatch = "MATCHED" | "NO_MUXED_ID" | "UNKNOWN_MUXED_ID" | "ASSET_MISMATCH" | "EXPIRED";
-export type RefundReason = "OVERPAYMENT" | "UNKNOWN_INVOICE" | "WRONG_ASSET" | "EXPIRED" | "TAB_CLOSED";
+export type RefundReason = "OVERPAYMENT" | "UNKNOWN_INVOICE" | "WRONG_ASSET" | "EXPIRED" | "TAB_CLOSED" | "MERCHANT";
+export type CreditStatus = "PENDING" | "SENT";
+
+/** One deposit's attestation to the treasury contract (`credit`). */
+export interface CreditRow {
+  event_id: string;
+  invoice_id: string;
+  status: CreditStatus;
+  tx_hash: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
 /**
  * What a W... address is for. All three are rows in `invoices`, so events, webhooks, refunds and
  * payouts work the same way for each:
@@ -49,6 +61,8 @@ export interface MerchantRow {
   name: string;
   api_key_hash: string;
   payout_address: string;
+  /** Signs this merchant's webhooks. NULL on merchants created before per-merchant secrets. */
+  webhook_secret: string | null;
   created_at: string;
 }
 
@@ -68,7 +82,8 @@ export interface SettlementRow {
 
 export interface RefundRow {
   id: number;
-  event_id: string;
+  /** The deposit being returned; NULL for a refund the merchant asked for. */
+  event_id: string | null;
   invoice_id: string | null;
   reason: RefundReason;
   asset_contract_id: string;
@@ -103,6 +118,8 @@ export interface InvoiceRow {
   fiat_amount: string | null;
   fiat_currency: string | null;
   fiat_rate: string | null;
+  /** JSON payout terms as written to the treasury contract by this invoice's first credit. */
+  terms: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -134,6 +151,27 @@ export interface DeliveryRow {
   created_at: string;
   updated_at: string;
 }
+
+const REFUNDS_TABLE = `
+-- Money sent back to the payer. One refund per deposit event (UNIQUE event_id), so a replayed
+-- event can never be refunded twice. The row is inserted in the same transaction as the event.
+CREATE TABLE IF NOT EXISTS refunds (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id          TEXT UNIQUE REFERENCES events (id),
+  invoice_id        TEXT REFERENCES invoices (id),
+  reason            TEXT NOT NULL,
+  asset_contract_id TEXT NOT NULL,
+  to_address        TEXT NOT NULL,
+  amount            TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT','FAILED')),
+  tx_hash           TEXT,
+  error             TEXT,
+  attempted_at      TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_invoice ON refunds (invoice_id);
+`;
 
 const SCHEMA = `
 -- Only the SHA-256 of the API key is stored; the key itself is shown once at signup.
@@ -212,25 +250,7 @@ CREATE TABLE IF NOT EXISTS settlements (
 );
 CREATE INDEX IF NOT EXISTS idx_settlements_invoice ON settlements (invoice_id);
 
--- Money sent back to the payer. One refund per deposit event (UNIQUE event_id), so a replayed
--- event can never be refunded twice. The row is inserted in the same transaction as the event.
-CREATE TABLE IF NOT EXISTS refunds (
-  id                INTEGER PRIMARY KEY AUTOINCREMENT,
-  event_id          TEXT NOT NULL UNIQUE REFERENCES events (id),
-  invoice_id        TEXT REFERENCES invoices (id),
-  reason            TEXT NOT NULL,
-  asset_contract_id TEXT NOT NULL,
-  to_address        TEXT NOT NULL,
-  amount            TEXT NOT NULL,
-  status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT','FAILED')),
-  tx_hash           TEXT,
-  error             TEXT,
-  attempted_at      TEXT,
-  created_at        TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_refunds_invoice ON refunds (invoice_id);
-
+${REFUNDS_TABLE}
 -- Pay-per-request: an invoice buys exactly one response.
 CREATE TABLE IF NOT EXISTS paywall_access (
   invoice_id  TEXT PRIMARY KEY REFERENCES invoices (id),
@@ -249,6 +269,19 @@ CREATE TABLE IF NOT EXISTS tabs (
   refund_address TEXT,
   closed_at      TEXT
 );
+
+-- Deposits waiting to be (or already) attested to the treasury contract. Inserted in the same
+-- transaction as the deposit event; the contract ignores a deposit it has already credited.
+CREATE TABLE IF NOT EXISTS chain_credits (
+  event_id   TEXT PRIMARY KEY REFERENCES events (id),
+  invoice_id TEXT NOT NULL REFERENCES invoices (id),
+  status     TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT')),
+  tx_hash    TEXT,
+  error      TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_credits_invoice ON chain_credits (invoice_id);
 
 -- Reusable links: every visit creates a fresh invoice (and so a fresh W... address).
 CREATE TABLE IF NOT EXISTS payment_links (
@@ -285,6 +318,22 @@ export const openDb = (dbPath: string) => {
     if (!invoiceCols.some((c) => c.name === col)) sql.exec(`ALTER TABLE invoices ADD COLUMN ${col} TEXT`);
   }
   if (!invoiceCols.some((c) => c.name === "kind")) sql.exec("ALTER TABLE invoices ADD COLUMN kind TEXT NOT NULL DEFAULT 'invoice'");
+  if (!invoiceCols.some((c) => c.name === "terms")) sql.exec("ALTER TABLE invoices ADD COLUMN terms TEXT");
+  const merchantCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('merchants')").all();
+  if (!merchantCols.some((c) => c.name === "webhook_secret")) sql.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
+  // Refunds asked for by a merchant are not tied to one deposit: older databases required one.
+  const refundEvent = sql
+    .prepare<[], { name: string; notnull: number }>("SELECT name, \"notnull\" FROM pragma_table_info('refunds')")
+    .all();
+  if (refundEvent.find((c) => c.name === "event_id")?.notnull === 1) {
+    sql.transaction(() => {
+      sql.exec("ALTER TABLE refunds RENAME TO refunds_old");
+      sql.exec("DROP INDEX IF EXISTS idx_refunds_invoice");
+      sql.exec(REFUNDS_TABLE);
+      sql.exec("INSERT INTO refunds SELECT * FROM refunds_old");
+      sql.exec("DROP TABLE refunds_old");
+    })();
+  }
   sql.exec(LATE_SCHEMA);
   const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
   if (!settlementCols.some((c) => c.name === "breakdown")) sql.exec("ALTER TABLE settlements ADD COLUMN breakdown TEXT");
@@ -319,7 +368,18 @@ export const openDb = (dbPath: string) => {
     ),
     useLink: sql.prepare("UPDATE payment_links SET uses = uses + 1 WHERE id = ?"),
     deactivateLink: sql.prepare("UPDATE payment_links SET active = 0 WHERE id = ? AND merchant_id = ?"),
-    insertMerchant: sql.prepare("INSERT INTO merchants (id, name, api_key_hash, payout_address, created_at) VALUES (?, ?, ?, ?, ?)"),
+    insertMerchant: sql.prepare(
+      "INSERT INTO merchants (id, name, api_key_hash, payout_address, webhook_secret, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ),
+    insertCredit: sql.prepare("INSERT OR IGNORE INTO chain_credits (event_id, invoice_id, created_at, updated_at) VALUES (?, ?, ?, ?)"),
+    creditByEvent: sql.prepare<[string], CreditRow>("SELECT * FROM chain_credits WHERE event_id = ?"),
+    pendingCredits: sql.prepare<[], CreditRow>("SELECT * FROM chain_credits WHERE status = 'PENDING' ORDER BY rowid"),
+    pendingCreditsForInvoice: sql.prepare<[string], CreditRow>(
+      "SELECT * FROM chain_credits WHERE invoice_id = ? AND status = 'PENDING' ORDER BY rowid",
+    ),
+    updateCredit: sql.prepare("UPDATE chain_credits SET status = ?, tx_hash = ?, error = ?, updated_at = ? WHERE event_id = ?"),
+    setInvoiceTerms: sql.prepare("UPDATE invoices SET terms = ? WHERE id = ? AND terms IS NULL"),
+    eventById: sql.prepare<[string], EventRow>("SELECT * FROM events WHERE id = ?"),
     merchantById: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE id = ?"),
     merchantByKeyHash: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE api_key_hash = ?"),
     insertSettlement: sql.prepare(
@@ -386,8 +446,22 @@ export const openDb = (dbPath: string) => {
     close: () => sql.close(),
     transaction: <T>(fn: () => T): T => sql.transaction(fn)(),
 
-    insertMerchant: (m: Pick<MerchantRow, "id" | "name" | "api_key_hash" | "payout_address">) =>
-      stmts.insertMerchant.run(m.id, m.name, m.api_key_hash, m.payout_address, now()),
+    insertMerchant: (m: Pick<MerchantRow, "id" | "name" | "api_key_hash" | "payout_address"> & { webhook_secret?: string | null }) =>
+      stmts.insertMerchant.run(m.id, m.name, m.api_key_hash, m.payout_address, m.webhook_secret ?? null, now()),
+
+    /** Queues a deposit for attestation to the treasury contract. Idempotent per event. */
+    insertCredit: (eventId: string, invoiceId: string) => {
+      const ts = now();
+      stmts.insertCredit.run(eventId, invoiceId, ts, ts);
+    },
+    getCredit: (eventId: string) => stmts.creditByEvent.get(eventId),
+    pendingCredits: () => stmts.pendingCredits.all(),
+    pendingCreditsForInvoice: (invoiceId: string) => stmts.pendingCreditsForInvoice.all(invoiceId),
+    updateCredit: (eventId: string, status: CreditStatus, txHash: string | null, error: string | null) =>
+      stmts.updateCredit.run(status, txHash, error, now(), eventId),
+    /** Writes the payout terms once; later calls leave the stored terms alone. */
+    setInvoiceTerms: (invoiceId: string, terms: string) => stmts.setInvoiceTerms.run(terms, invoiceId),
+    getEvent: (id: string) => stmts.eventById.get(id),
     getMerchant: (id: string) => stmts.merchantById.get(id),
     getMerchantByKeyHash: (hash: string) => stmts.merchantByKeyHash.get(hash),
 
@@ -447,7 +521,7 @@ export const openDb = (dbPath: string) => {
 
     /** Returns the new refund id, or undefined when this event already has a refund. */
     insertRefund: (
-      r: Pick<RefundRow, "event_id" | "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount">,
+      r: Pick<RefundRow, "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount"> & { event_id: string | null },
     ): number | undefined => {
       const res = stmts.insertRefund.run({ ...r, ts: now() });
       return res.changes === 1 ? Number(res.lastInsertRowid) : undefined;

@@ -7,6 +7,7 @@ import {
   decodeWAddress,
   fromStroops,
   inspectTransferXdr,
+  readTreasuryInvoice,
   StellarError,
   submitSacTransfer,
   submitSignedXdr,
@@ -20,7 +21,7 @@ import { buildPaymentSchema, payTestSchema, submitPaymentSchema } from "../schem
  * and nothing about the merchant beyond its name is exposed.
  */
 export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, refunder, payerPublicKey, invoiceDto, isExpired } = ctx;
+  const { config, db, refunder, limit, payerPublicKey, invoiceDto, isExpired } = ctx;
 
   const publicInvoice = (id: string | undefined): InvoiceRow => {
     const invoice = id ? db.getInvoice(id) : undefined;
@@ -70,6 +71,38 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
     });
   });
 
+  // The treasury contract's own record of this invoice, read straight from the chain: who it will
+  // pay and in what shares, and how much it has credited, paid out and refunded. Anyone can check it.
+  app.get("/api/public/invoices/:id/onchain", async (req, res) => {
+    const invoice = publicInvoice(req.params.id);
+    try {
+      const record = await readTreasuryInvoice({
+        rpcUrl: config.STELLAR_RPC_URL,
+        networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
+        treasuryContractId: config.TREASURY_CONTRACT_ID,
+        muxedId: invoice.muxed_id,
+      });
+      res.json({
+        treasuryContractId: config.TREASURY_CONTRACT_ID,
+        muxedId: invoice.muxed_id,
+        recorded: record !== undefined,
+        ...(record
+          ? {
+              assetContractId: record.token,
+              recipients: record.recipients.map((r) => ({ to: r.to, percent: r.bps / 100 })),
+              credited: fromStroops(record.credited),
+              paidOut: fromStroops(record.paidOut),
+              refunded: fromStroops(record.refunded),
+              locked: fromStroops(record.credited - record.paidOut - record.refunded),
+            }
+          : {}),
+      });
+    } catch (err) {
+      if (err instanceof StellarError) throw new ApiError(502, err.code, err.message, err.details);
+      throw err;
+    }
+  });
+
   app.get("/api/public/invoices/:id/qr.svg", async (req, res) => {
     const invoice = publicInvoice(req.params.id);
     const svg = await QRCode.toString(invoice.w_address, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
@@ -94,6 +127,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
 
   // Demo-only and unauthenticated on purpose: lets a judge pay from the checkout page with the testnet demo key.
   app.post("/api/invoices/:id/pay-test", async (req, res) => {
+    limit.check(req, res, "pay");
     if (!config.DEMO_PAYER_SECRET) {
       throw new ApiError(503, "DEMO_PAYER_NOT_CONFIGURED", "set DEMO_PAYER_SECRET (testnet only) or run `npm run setup`");
     }
@@ -130,6 +164,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
    * screen does not accept W... addresses yet. The payer's key never leaves their wallet. */
 
   app.post("/api/public/invoices/:id/payment-tx", async (req, res) => {
+    limit.check(req, res, "pay");
     const invoice = publicInvoice(req.params.id);
     const body = parse(buildPaymentSchema, req.body);
     if (isExpired(invoice)) throw new ApiError(409, "INVOICE_EXPIRED", "this invoice has expired; ask the merchant for a new one");
@@ -161,6 +196,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
   });
 
   app.post("/api/public/invoices/:id/payment-tx/submit", async (req, res) => {
+    limit.check(req, res, "pay");
     const invoice = publicInvoice(req.params.id);
     const { signedXdr } = parse(submitPaymentSchema, req.body);
     try {

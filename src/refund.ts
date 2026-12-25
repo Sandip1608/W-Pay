@@ -1,37 +1,56 @@
+import type { Book } from "./book";
 import { type Config, log } from "./config";
 import type { Db, RefundRow } from "./db";
-import { fromStroops, StellarError, submitTreasuryWithdraw } from "./stellar";
+import { fromStroops, StellarError, submitTreasuryRefund, submitTreasuryWithdraw } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
-/** Overpayment refunds that are sent or possibly in flight: this money is not the merchant's. */
-export const overpaymentRefundStroops = (rows: RefundRow[]): bigint =>
-  rows.filter((r) => r.reason === "OVERPAYMENT" && r.status !== "FAILED").reduce((sum, r) => sum + BigInt(r.amount), 0n);
+/** Refunds paid out of an invoice's own credited money; the others return deposits that were never credited. */
+export const FROM_INVOICE: readonly string[] = ["OVERPAYMENT", "MERCHANT", "TAB_CLOSED"];
+
+/** Overpayment and merchant refunds that are sent or possibly in flight: this money is not the merchant's. */
+export const invoiceRefundStroops = (rows: RefundRow[]): bigint =>
+  rows
+    .filter((r) => (r.reason === "OVERPAYMENT" || r.reason === "MERCHANT") && r.status !== "FAILED")
+    .reduce((sum, r) => sum + BigInt(r.amount), 0n);
 
 /**
  * Sends queued refunds from the treasury back to the address that paid. Rows are created by the
  * poller inside the same transaction that records the deposit, so this module only submits.
  */
-export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatcher) => {
+export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
   const inFlight = new Set<Promise<void>>();
 
   const send = async (refundId: number): Promise<void> => {
     if (!adminSecret) return;
+    const queued = db.getRefund(refundId);
+    const source = queued?.invoice_id && FROM_INVOICE.includes(queued.reason) ? db.getInvoice(queued.invoice_id) : undefined;
+    if (source) {
+      // The contract refunds only what it has on record for this invoice and this payer. If that
+      // cannot be recorded now, the refund stays queued and is tried again on the next start.
+      try {
+        await book.flush(source.id);
+      } catch {
+        return;
+      }
+    }
     // Claim it first: a refund is submitted at most once unless it definitely failed.
     if (!db.markRefundAttempted(refundId)) return;
     const row = db.getRefund(refundId);
     if (!row) return;
 
     try {
-      const tx = await submitTreasuryWithdraw({
+      const net = {
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
         adminSecret,
         treasuryContractId: config.TREASURY_CONTRACT_ID,
-        assetContractId: row.asset_contract_id,
         to: row.to_address,
         stroops: BigInt(row.amount),
-      });
+      };
+      const tx = source
+        ? await submitTreasuryRefund({ ...net, muxedId: source.muxed_id })
+        : await submitTreasuryWithdraw({ ...net, assetContractId: row.asset_contract_id });
       db.updateRefund(row.id, "SENT", tx.txHash, null);
       log("info", "refund sent", {
         refundId: row.id,

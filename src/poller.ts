@@ -23,6 +23,8 @@ export const cursorLedger = (cursor: string): number | undefined => {
 /** Side effects a reconciled deposit asks for, started only after its transaction commits. */
 interface AppliedEvent {
   deliveryIds: number[];
+  /** Set when the deposit was credited to an invoice and must be attested to the treasury contract. */
+  creditEventId?: string;
   statusChange?: { invoiceId: string; status: InvoiceStatus };
   refundId?: number;
 }
@@ -64,6 +66,8 @@ export const decodeTransferEvent = (event: rpc.Api.EventResponse, treasury: stri
 export interface PollerHooks {
   /** Called after commit when a deposit moved an invoice to a new status. */
   onStatusChange?: (invoiceId: string, status: InvoiceStatus) => void;
+  /** Called after commit when a deposit was credited to an invoice. */
+  onCredited?: (eventId: string) => void;
   /** Called after commit when a refund row was queued for a deposit. */
   onRefundQueued?: (refundId: number) => void;
 }
@@ -194,6 +198,8 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         return result;
       }
 
+      db.insertCredit(event.id, invoice.id);
+      result.creditEventId = event.id;
       const received = BigInt(invoice.received_amount) + decoded.amount;
       const next = open ? "PAID" : computeStatus(received, BigInt(invoice.expected_amount));
       db.updateInvoice(invoice.id, received.toString(), next);
@@ -242,6 +248,8 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     });
 
     for (const id of outcome.deliveryIds) webhooks.dispatch(id);
+    // The on-chain credit goes first: payouts and refunds of this money wait for it.
+    if (outcome.creditEventId !== undefined) hooks.onCredited?.(outcome.creditEventId);
     // Refund first: its reservation is already committed, so a payout triggered below cannot spend it.
     if (outcome.refundId !== undefined) hooks.onRefundQueued?.(outcome.refundId);
     if (outcome.statusChange) hooks.onStatusChange?.(outcome.statusChange.invoiceId, outcome.statusChange.status);

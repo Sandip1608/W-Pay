@@ -42,13 +42,7 @@ const json = async <T>(res: Response): Promise<T> => {
 const wallet = Keypair.fromSecret(secret).publicKey();
 console.log(`agent wallet ${wallet}`);
 console.log("▸ opening a tab");
-const opened = await json<Tab>(
-  await fetch(`${base}/api/tabs`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refundAddress: wallet }),
-  }),
-);
+const opened = await json<Tab>(await fetch(`${base}/api/tabs`, { method: "POST" }));
 const auth = { authorization: `Tab ${opened.token}` };
 decodeWAddress(opened.payTo); // check the address is well formed before sending money to it
 console.log(`   tab ${opened.id}: ${opened.pricePerRequest} ${opened.asset} per request, pay to ${opened.payTo}`);

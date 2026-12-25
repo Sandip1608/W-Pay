@@ -1,13 +1,15 @@
 import type { Router } from "express";
-import { SettlementError } from "../../settlement";
+import { FROM_INVOICE, invoiceRefundStroops } from "../../refund";
+import { SettlementError, settledStroops } from "../../settlement";
 import { fromStroops } from "../../stellar";
 import { type AppContext, EXPLORER_TX } from "../context";
 import { ApiError, parse } from "../errors";
-import { createInvoiceSchema, limitSchema } from "../schemas";
+import { createInvoiceSchema, limitSchema, refundSchema } from "../schemas";
 
 /** Merchant-scoped endpoints: every one resolves the merchant from its API key first. */
 export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, settler, assetCode, auth, ownInvoice, invoiceDto, invoiceDtos, toRefundDto, resolveAsset, createInvoice } = ctx;
+  const { config, db, settler, refunder, assetCode, auth, ownInvoice, invoiceDto, invoiceDtos, toRefundDto, resolveAsset, createInvoice } =
+    ctx;
 
   app.post("/api/invoices", async (req, res) => {
     const merchant = auth(req);
@@ -66,6 +68,50 @@ export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
   });
 
   // Refunds on this merchant's invoices, plus refunds of deposits that matched no invoice at all.
+  // Send money back to the customer: all of it or part, as long as it has not been paid out.
+  app.post("/api/invoices/:id/refund", (req, res) => {
+    const invoice = ownInvoice(auth(req), req.params.id);
+    const body = parse(refundSchema, req.body ?? {});
+    if (invoice.kind === "tab") throw new ApiError(400, "NOT_REFUNDABLE", "a tab is refunded by closing it");
+    // Work out what can go back and reserve it in one step, so a payout cannot take it meanwhile.
+    const refundId = db.transaction((): number | undefined => {
+      const fresh = db.getInvoice(invoice.id) ?? invoice;
+      const events = db.eventsForInvoices([invoice.id]);
+      const refunds = db.refundsForInvoices([invoice.id]);
+      const to = body.to ?? events.at(-1)?.from_address;
+      if (!to) throw new ApiError(409, "NOTHING_TO_REFUND", "this invoice has received no payment");
+      const paid = events.filter((e) => e.from_address === to).reduce((sum, e) => sum + BigInt(e.amount), 0n);
+      const returned = refunds
+        .filter((r) => r.to_address === to && r.status !== "FAILED" && FROM_INVOICE.includes(r.reason))
+        .reduce((sum, r) => sum + BigInt(r.amount), 0n);
+      const unsettled =
+        BigInt(fresh.received_amount) - invoiceRefundStroops(refunds) - settledStroops(db.settlementsForInvoices([invoice.id]));
+      const byPayer = paid - returned;
+      const max = unsettled < byPayer ? unsettled : byPayer;
+      if (paid === 0n) throw new ApiError(400, "NOT_A_PAYER", "that address did not pay this invoice");
+      if (max <= 0n) throw new ApiError(409, "NOTHING_TO_REFUND", "nothing is left to refund: it was already paid out or refunded");
+      const amount = body.amount ?? max;
+      if (amount > max) {
+        throw new ApiError(409, "EXCEEDS_REFUNDABLE", `at most ${fromStroops(max)} can be refunded to that address`, {
+          refundable: fromStroops(max),
+        });
+      }
+      return db.insertRefund({
+        event_id: null,
+        invoice_id: invoice.id,
+        reason: "MERCHANT",
+        asset_contract_id: invoice.asset_contract_id,
+        to_address: to,
+        amount: amount.toString(),
+      });
+    });
+    const row = refundId === undefined ? undefined : db.getRefund(refundId);
+    if (!row) throw new ApiError(500, "INTERNAL_ERROR", "refund could not be queued");
+    refunder.dispatch(row.id);
+    // Accepted: the transfer is submitted in the background and reported by the invoice.refunded webhook.
+    res.status(202).json(toRefundDto(row));
+  });
+
   // Accounting export: one row per invoice, amounts in asset units. Opens in any spreadsheet.
   app.get("/api/export/invoices.csv", (req, res) => {
     const rows = invoiceDtos(db.listInvoices(auth(req).id, 200));

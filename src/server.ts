@@ -55,6 +55,7 @@ export const createApp = (config: Config) => {
         const s = app.listen(config.PORT, config.HOST, () => {
           const addr = s.address();
           webhooks.resumePending();
+          ctx.book.resumePending();
           refunder.resumeQueued();
           poller.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);

@@ -5,13 +5,22 @@ import { type AppContext, EXPLORER_TX } from "../context";
 
 /** Service metadata and the demo webhook receiver. */
 export const systemRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, poller, settler, refunder, assets, payerPublicKey } = ctx;
+  const { config, poller, settler, refunder, webhooks, assets, payerPublicKey } = ctx;
 
   // Demo-only receiver so the dashboard can show a signed delivery without an external endpoint.
   // Verifies the HMAC over the RAW body, exactly as a real merchant endpoint should.
   app.post("/api/demo-webhook", express.raw({ type: "*/*", limit: "100kb" }), (req: Request, res: Response) => {
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    const ok = verifySignature(config.WEBHOOK_SECRET, raw, req.header("x-signature-256"));
+    // A real receiver knows its own secret. This one serves every merchant, so it reads which
+    // invoice the delivery is about and checks the signature with that merchant's secret.
+    let invoiceId: string | undefined;
+    try {
+      invoiceId = (JSON.parse(raw.toString("utf8")) as { invoice?: { id?: string } }).invoice?.id;
+    } catch {
+      /* not JSON: it cannot be one of ours, and the signature check below fails */
+    }
+    const secret = invoiceId ? webhooks.secretFor(invoiceId) : config.WEBHOOK_SECRET;
+    const ok = verifySignature(secret, raw, req.header("x-signature-256"));
     log(ok ? "info" : "warn", "demo webhook receiver", { signatureValid: ok, bytes: raw.length });
     res.status(ok ? 200 : 401).json({ ok, signatureValid: ok });
   });

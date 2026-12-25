@@ -64,6 +64,12 @@ export const createWebhookDispatcher = (db: Db, secret: string) => {
     }
   };
 
+  /** Each merchant's webhooks are signed with that merchant's own secret; older merchants use the shared one. */
+  const secretFor = (invoiceId: string): string => {
+    const merchantId = db.getInvoice(invoiceId)?.merchant_id;
+    return (merchantId ? db.getMerchant(merchantId)?.webhook_secret : undefined) ?? secret;
+  };
+
   const dispatch = (deliveryId: number): void => {
     const p = deliver(deliveryId)
       .catch((err: unknown) => log("error", "webhook dispatcher crashed", { deliveryId, error: String(err) }))
@@ -78,9 +84,10 @@ export const createWebhookDispatcher = (db: Db, secret: string) => {
      */
     enqueue: (invoiceId: string, url: string, body: unknown): number => {
       const payload = JSON.stringify(body);
-      return db.insertDelivery(invoiceId, url, payload, signBody(secret, payload));
+      return db.insertDelivery(invoiceId, url, payload, signBody(secretFor(invoiceId), payload));
     },
     dispatch,
+    secretFor,
     /** Re-send deliveries left PENDING by a previous process (crash/restart mid-retry). */
     resumePending: (): void => {
       for (const row of db.pendingDeliveries()) dispatch(row.id);

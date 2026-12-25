@@ -117,6 +117,8 @@
     <div id="keyOnce" hidden style="margin-top:10px">
       <div class="muted" style="font-size:12.5px">API key — shown once, stored in this browser only. Use it as <span class="mono">Authorization: Bearer …</span></div>
       <pre id="keyValue" style="max-width:none"></pre>
+      <div class="muted" style="font-size:12.5px">Webhook secret — shown once. Your webhooks are signed with it: check <span class="mono">X-Signature-256</span> against it.</div>
+      <pre id="hookValue" style="max-width:none"></pre>
     </div>
   </section>
 
@@ -280,6 +282,22 @@ const settle = async (invoice) => {
   }
 };
 
+const refundInvoice = async (invoice) => {
+  const amount = prompt(`Refund how much ${invoice.asset} to the payer? (up to ${invoice.unsettledAmount}; leave empty for all of it)`, "");
+  if (amount === null) return;
+  settling.add(invoice.id);
+  refresh();
+  try {
+    const r = await post(`/api/invoices/${invoice.id}/refund`, amount.trim() ? { amount: amount.trim() } : {});
+    setMsg($("payMsg"), `Refund of ${r.amount} ${invoice.asset} to ${short(r.to, 6, 6)} queued: the treasury contract sends it to the payer.`, "ok");
+  } catch (err) {
+    setMsg($("payMsg"), `Refund refused: ${err.message}`, "err");
+  } finally {
+    settling.delete(invoice.id);
+    refresh();
+  }
+};
+
 const halfOf = (amount) => {
   const [i, f = ""] = amount.split(".");
   const half = (BigInt(i) * 10000000n + BigInt(f.padEnd(7, "0"))) / 2n;
@@ -325,6 +343,11 @@ const renderInvoices = (invoices) => {
       const sb = el("button", { className: "sm ghost", type: "button", disabled: settling.has(inv.id), textContent: settling.has(inv.id) ? "Paying out…" : `Pay out ${inv.unsettledAmount}`, title: "Send the received funds from the treasury to your payout address" });
       sb.addEventListener("click", () => settle(inv));
       payout.append(sb);
+    }
+    if (Number(inv.unsettledAmount) > 0 && inv.payments.length > 0 && cfg?.settlementEnabled) {
+      const rb = el("button", { className: "sm ghost", type: "button", disabled: settling.has(inv.id), textContent: "Refund", title: "Send money that has not been paid out yet back to the customer who paid" });
+      rb.addEventListener("click", () => refundInvoice(inv));
+      payout.append(rb);
     }
     const txs = el("div", { className: "txs" }, ...inv.payments.map((p) =>
       el("a", { className: "mono", href: p.explorerUrl, target: "_blank", rel: "noopener", textContent: `${short(p.txHash, 6, 6)} ↗`, title: `${p.amount} from ${p.from} · ledger ${p.ledger}` })));
@@ -496,6 +519,7 @@ $("signupForm").addEventListener("submit", async (e) => {
     merchant = m;
     $("keyOnce").hidden = false;
     $("keyValue").textContent = m.apiKey;
+    $("hookValue").textContent = m.webhookSecret;
     refresh();
   } catch (err) {
     setMsg($("signupMsg"), err.message, "err");
