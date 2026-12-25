@@ -6,7 +6,7 @@
  *   tsx scripts/treasury.ts withdraw <amount> [to]   admin sweep (default: back to the demo payer)
  *
  * The deployer and admin are the DEMO_PAYER_SECRET account. The deploy uses salt
- * sha256("w-pay-treasury"), so the contract lands on the address `npm run setup` derived.
+ * sha256("w-pay-treasury-v2"), so the contract lands on the address `npm run setup` derived.
  * Build the wasm first: (cd contracts/treasury && stellar contract build)
  */
 import fs from "node:fs";
@@ -30,7 +30,7 @@ import { deriveContractId, fromStroops, toStroops } from "../src/stellar";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(root, "contracts/treasury/target/wasm32v1-none/release/w_pay_treasury.wasm");
-const SALT = hash(Buffer.from("w-pay-treasury"));
+const SALT = hash(Buffer.from("w-pay-treasury-v2"));
 
 const config = loadConfig();
 if (!config.DEMO_PAYER_SECRET) throw new Error("DEMO_PAYER_SECRET is not set. Run `npm run setup` first.");

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay-per-request — W-Pay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7; --ok: #0f7a4d; --warn: #8a5a00; --bad: #a32222;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37; --accent: #8f86ff; --accent-ink: #111216; --field: #14151a; --ok: #6fdca8; --warn: #f0c060; --bad: #ff9a94; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 64px; display: grid; gap: 18px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  p { margin: 0; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; min-width: 0; }
+  button { font: inherit; font-weight: 600; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); padding: 8px 14px; cursor: pointer; }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .steps { display: grid; gap: 10px; }
+  .step { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--field); display: grid; gap: 6px; min-width: 0; }
+  .step b { font-size: 13px; }
+  .tag { font: 600 12px var(--mono); padding: 1px 8px; border-radius: 99px; border: 1px solid currentColor; margin-left: 6px; }
+  .s402 { color: var(--warn); } .s200 { color: var(--ok); } .serr { color: var(--bad); }
+  pre { margin: 0; font: 12px/1.45 var(--mono); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  code { font: 12.5px var(--mono); }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1><span>W</span>-Pay · pay-per-request</h1>
+    <p>An API that charges per call with HTTP 402. No account and no API key: each request gets its own one-time <code>W…</code> address, so the payment itself identifies the request. Built for scripts and AI agents.</p>
+  </div>
+  <section>
+    <div><button id="go" type="button">Request the paid resource</button> <a href="/" style="margin-left:10px;font-size:13px">← dashboard</a></div>
+    <div class="steps" id="steps"><p>Click the button: the browser plays the part of an agent with a testnet wallet.</p></div>
+  </section>
+  <section>
+    <p style="color:var(--ink);font-weight:600">The same flow from a terminal</p>
+    <pre id="curl"></pre>
+  </section>
+</main>
+<script>
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter(Boolean)); return n; };
+const steps = document.getElementById("steps");
+const add = (title, code, cls, body) => steps.append(el("div", { className: "step" },
+  el("div", {}, el("b", { textContent: title }), code ? el("span", { className: `tag ${cls}`, textContent: code }) : null),
+  el("pre", { textContent: typeof body === "string" ? body : JSON.stringify(body, null, 2) })));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const URL_ = "/api/paywall/premium";
+document.getElementById("curl").textContent =
+`curl -i ${location.origin}${URL_}                       # 402 + a W... address
+# pay details.amount to details.payTo from any CAP-84 wallet, then:
+curl -i ${location.origin}${URL_} -H "X-Payment-Invoice: <details.invoiceId>"   # 200
+
+npm run agent:402    # a script that does all three steps with its own key`;
+
+document.getElementById("go").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  steps.replaceChildren();
+  try {
+    const first = await fetch(URL_);
+    const challenge = await first.json();
+    add("1. GET /api/paywall/premium", String(first.status), first.status === 402 ? "s402" : "serr", challenge);
+    if (first.status !== 402) return;
+    const d = challenge.details;
+
+    const pay = await fetch(`/api/invoices/${d.invoiceId}/pay-test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const tx = await pay.json();
+    add(`2. Wallet pays ${d.amount} ${d.asset} to the W… address`, pay.ok ? "on-chain" : String(pay.status), pay.ok ? "s200" : "serr", pay.ok ? { txHash: tx.txHash, ledger: tx.ledger, to: tx.to, explorer: tx.explorerUrl } : tx);
+    if (!pay.ok) return;
+
+    for (let i = 0; i < 30; i++) {
+      const retry = await fetch(URL_, { headers: { "X-Payment-Invoice": d.invoiceId } });
+      const body = await retry.json();
+      if (retry.status === 402) { await sleep(1500); continue; }
+      add(`3. GET again with X-Payment-Invoice (attempt ${i + 1})`, String(retry.status), retry.ok ? "s200" : "serr", body);
+      if (retry.ok) {
+        const again = await fetch(URL_, { headers: { "X-Payment-Invoice": d.invoiceId } });
+        add("4. Reusing the same payment", String(again.status), "s402", await again.json());
+      }
+      return;
+    }
+    add("3. Payment was not seen in time", "timeout", "serr", "The poller did not report the payment within 45 s.");
+  } catch (err) {
+    add("Request failed", "error", "serr", String(err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

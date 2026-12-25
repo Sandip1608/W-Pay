@@ -101,6 +101,10 @@ const render = (inv) => {
   const card = document.getElementById("card");
   document.title = `${inv.expectedAmount} ${inv.asset} — ${inv.orderRef} — W-Pay`;
   const settled = inv.status === "PAID" || inv.status === "OVERPAID";
+  const closed = settled || inv.expired;
+  const refundLines = inv.refunds.map((r) => el("div", {},
+    r.explorerUrl ? el("a", { className: "mono", href: r.explorerUrl, target: "_blank", rel: "noopener", textContent: "refund ↗" }) : el("span", { textContent: `refund ${r.status.toLowerCase()}` }),
+    el("span", { textContent: `−${r.amount} ${r.asset}` })));
   const pct = Math.min(100, (Number(inv.receivedAmount) / Number(inv.expectedAmount)) * 100);
 
   const copy = el("button", { className: "ghost", type: "button", textContent: "Copy address" });
@@ -110,7 +114,7 @@ const render = (inv) => {
     setTimeout(() => { copy.textContent = "Copy address"; }, 1200);
   });
   const buttons = el("div", { className: "row" }, copy);
-  if (inv.testPayAvailable && !settled) {
+  if (inv.testPayAvailable && !closed) {
     const b = el("button", { type: "button", disabled: paying, textContent: paying ? "Paying…" : `Pay ${inv.remainingAmount} ${inv.asset} (test wallet)` });
     b.addEventListener("click", payTest);
     buttons.append(b);
@@ -120,30 +124,33 @@ const render = (inv) => {
     ? el("div", {}, el("div", { className: "label", textContent: "Payments received" }),
         el("div", { className: "pays" }, ...inv.payments.map((p) => el("div", {},
           el("a", { className: "mono", href: p.explorerUrl, target: "_blank", rel: "noopener", textContent: `${short(p.txHash, 6, 6)} ↗` }),
-          el("span", { textContent: `${p.amount} ${inv.asset}` })))))
-    : null;
+          el("span", { textContent: `${p.amount} ${inv.asset}` }))), ...refundLines))
+    : refundLines.length ? el("div", {}, el("div", { className: "label", textContent: "Refunds" }), el("div", { className: "pays" }, ...refundLines)) : null;
 
   card.replaceChildren(...[
     el("div", { className: "top" },
       el("div", {},
         inv.merchantName ? el("div", { className: "merchant", textContent: inv.merchantName }) : null,
         el("div", { className: "order", textContent: inv.orderRef })),
-      el("span", { className: `badge ${inv.status}`, textContent: inv.status })),
+      el("span", { className: `badge ${inv.expired ? "PENDING" : inv.status}`, textContent: inv.expired ? "EXPIRED" : inv.status })),
     el("div", { className: "amount" }, inv.expectedAmount, el("small", { textContent: inv.asset })),
     settled
       ? el("div", { className: "done" }, el("div", { className: "tick", textContent: "✓" }),
-          el("div", { textContent: inv.status === "OVERPAID" ? `Paid — ${inv.receivedAmount} ${inv.asset} received (more than requested)` : "Payment received. You can close this page." }))
+          el("div", { textContent: inv.status === "OVERPAID"
+            ? (inv.autoRefund ? `Paid. You sent more than requested; the extra is refunded to the sending address.` : `Paid — ${inv.receivedAmount} ${inv.asset} received (more than requested)`)
+            : "Payment received. You can close this page." }))
+      : inv.expired ? el("div", { className: "done" }, el("div", { textContent: inv.autoRefund ? "This invoice has expired. Anything sent to it now is refunded automatically." : "This invoice has expired. Please ask the merchant for a new one." }))
       : el("div", { className: "qr" }, el("img", { src: `/api/public/invoices/${id}/qr.svg`, alt: "QR code of the payment address" })),
     el("div", {},
       el("div", { className: "label", textContent: `Received ${inv.receivedAmount} of ${inv.expectedAmount} ${inv.asset}` }),
       el("div", { className: "progress" }, el("i", { style: `width:${pct}%` }))),
-    settled ? null : el("div", {},
+    closed ? null : el("div", {},
       el("div", { className: "label", textContent: `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
       el("div", { className: "addr", textContent: inv.wAddress })),
-    settled ? null : buttons,
+    closed ? null : buttons,
     el("div", { className: `msg ${message.kind}`, role: "status", textContent: message.text }),
     payments,
-    settled ? null : el("div", { className: "note", textContent: "No memo needed: this address is unique to this invoice. Use a wallet that supports Stellar muxed contract (W…) addresses. This page updates by itself once the payment is seen on the network." }),
+    closed ? null : el("div", { className: "note", textContent: "No memo needed: this address is unique to this invoice. Use a wallet that supports Stellar muxed contract (W…) addresses. This page updates by itself once the payment is seen on the network." }),
   ].filter(Boolean));
 };
 

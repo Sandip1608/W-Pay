@@ -2,7 +2,7 @@
  * Idempotent bootstrap for `npm run demo`: writes a working .env when values are missing.
  *  - DEMO_PAYER_SECRET: fresh testnet keypair funded by friendbot (10,000 test XLM)
  *  - TREASURY_CONTRACT_ID: the C... address the demo payer would deploy to with salt
- *    sha256("w-pay-treasury") — a real, claimable contract address; nothing is deployed.
+ *    sha256("w-pay-treasury-v2") — a real, claimable contract address; nothing is deployed.
  * Existing values in .env are never overwritten.
  */
 import fs from "node:fs";
@@ -47,7 +47,7 @@ if (!secret) {
 
 if (!StrKey.isValidContract(get("TREASURY_CONTRACT_ID"))) {
   const deployer = Keypair.fromSecret(secret).publicKey();
-  const treasury = deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), passphrase);
+  const treasury = deriveContractId(deployer, hash(Buffer.from("w-pay-treasury-v2")), passphrase);
   set("TREASURY_CONTRACT_ID", treasury);
   console.log(`[setup] treasury contract address: ${treasury}`);
 }

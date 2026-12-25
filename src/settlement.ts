@@ -1,6 +1,7 @@
 import { log, type Config } from "./config";
 import type { Db, InvoiceRow, SettlementRow } from "./db";
-import { StellarError, fromStroops, submitTreasuryWithdraw } from "./stellar";
+import { overpaymentRefundStroops } from "./refund";
+import { StellarError, fromStroops, submitTreasuryPayout } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 export class SettlementError extends Error {
@@ -18,9 +19,48 @@ export class SettlementError extends Error {
 export const settledStroops = (rows: SettlementRow[]): bigint =>
   rows.filter((r) => r.status !== "FAILED").reduce((sum, r) => sum + BigInt(r.amount), 0n);
 
+export interface Split {
+  to: string;
+  /** Share of every payout in basis points (100 = 1%). */
+  bps: number;
+  label?: string;
+}
+
+export interface PayoutLine {
+  to: string;
+  amount: bigint;
+  label: string;
+}
+
 /**
- * Pays what an invoice has received, minus what was already paid out, from the pooled treasury
- * to the merchant's payout address. Settlement never changes invoice status: that only follows
+ * Divides a payout: platform fee and each split take floor(amount × bps / 10000); the merchant
+ * gets the remainder, so nothing is lost to rounding. Zero lines are dropped and lines to the
+ * same address are merged.
+ */
+export const splitPayout = (amount: bigint, merchantAddress: string, splits: Split[], fee?: { to: string; bps: number }): PayoutLine[] => {
+  const lines: PayoutLine[] = [];
+  let rest = amount;
+  for (const part of [...(fee && fee.bps > 0 ? [{ to: fee.to, bps: fee.bps, label: "platform fee" }] : []), ...splits]) {
+    const share = (amount * BigInt(part.bps)) / 10_000n;
+    if (share <= 0n) continue;
+    lines.push({ to: part.to, amount: share, label: part.label ?? "split" });
+    rest -= share;
+  }
+  if (rest < 0n) throw new SettlementError("INVALID_SPLITS", "splits and platform fee add up to more than 100%");
+  if (rest > 0n) lines.unshift({ to: merchantAddress, amount: rest, label: "merchant" });
+  const merged = new Map<string, PayoutLine>();
+  for (const l of lines) {
+    const prev = merged.get(l.to);
+    merged.set(l.to, prev ? { to: l.to, amount: prev.amount + l.amount, label: `${prev.label} + ${l.label}` } : l);
+  }
+  return [...merged.values()];
+};
+
+export const parseSplits = (json: string | null): Split[] => (json ? (JSON.parse(json) as Split[]) : []);
+
+/**
+ * Pays what an invoice has received, minus what was already paid out or is being refunded, from
+ * the pooled treasury to the merchant (and any split recipients) in one atomic transaction. Settlement never changes invoice status: that only follows
  * on-chain deposits seen by the poller.
  */
 export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatcher) => {
@@ -31,25 +71,34 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
 
     // Read the outstanding amount and reserve it in one synchronous step, so two concurrent
     // calls for the same invoice cannot both pay it out.
-    const reserved = db.transaction((): { id: number; invoice: InvoiceRow; to: string; amount: bigint } => {
+    const reserved = db.transaction((): { id: number; invoice: InvoiceRow; to: string; amount: bigint; lines: PayoutLine[] } => {
       const invoice = db.getInvoice(invoiceId);
       if (!invoice) throw new SettlementError("INVOICE_NOT_FOUND", "invoice not found");
       const merchant = invoice.merchant_id ? db.getMerchant(invoice.merchant_id) : undefined;
       if (!merchant) throw new SettlementError("NO_MERCHANT", "invoice has no merchant to pay out to");
-      const amount = BigInt(invoice.received_amount) - settledStroops(db.settlementsForInvoices([invoice.id]));
+      const amount =
+        BigInt(invoice.received_amount) -
+        overpaymentRefundStroops(db.refundsForInvoices([invoice.id])) -
+        settledStroops(db.settlementsForInvoices([invoice.id]));
       if (amount <= 0n) throw new SettlementError("NOTHING_TO_SETTLE", "everything received on this invoice was already paid out");
-      return { id: db.insertSettlement(invoice.id, amount.toString(), merchant.payout_address), invoice, to: merchant.payout_address, amount };
+      const lines = splitPayout(
+        amount,
+        merchant.payout_address,
+        parseSplits(invoice.splits),
+        config.PLATFORM_FEE_ADDRESS ? { to: config.PLATFORM_FEE_ADDRESS, bps: config.PLATFORM_FEE_BPS } : undefined,
+      );
+      const breakdown = JSON.stringify(lines.map((l) => ({ to: l.to, amount: l.amount.toString(), label: l.label })));
+      return { id: db.insertSettlement(invoice.id, amount.toString(), merchant.payout_address, breakdown), invoice, to: merchant.payout_address, amount, lines };
     });
 
     try {
-      const tx = await submitTreasuryWithdraw({
+      const tx = await submitTreasuryPayout({
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
         adminSecret,
         treasuryContractId: config.TREASURY_CONTRACT_ID,
         assetContractId: reserved.invoice.asset_contract_id,
-        to: reserved.to,
-        stroops: reserved.amount,
+        payments: reserved.lines.map((l) => ({ to: l.to, stroops: l.amount })),
       });
       db.updateSettlement(reserved.id, "SENT", tx.txHash, null);
       log("info", "invoice settled", { invoiceId, settlementId: reserved.id, to: reserved.to, amount: fromStroops(reserved.amount), txHash: tx.txHash });
@@ -70,7 +119,14 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
               muxedId: fresh.muxed_id,
               wAddress: fresh.w_address,
             },
-            settlement: { id: reserved.id, to: reserved.to, amount: fromStroops(reserved.amount), txHash: tx.txHash, ledger: tx.ledger },
+            settlement: {
+              id: reserved.id,
+              to: reserved.to,
+              amount: fromStroops(reserved.amount),
+              breakdown: reserved.lines.map((l) => ({ to: l.to, amount: fromStroops(l.amount), label: l.label })),
+              txHash: tx.txHash,
+              ledger: tx.ledger,
+            },
           }),
         );
       }

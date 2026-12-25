@@ -5,7 +5,9 @@ import Database from "better-sqlite3";
 export type InvoiceStatus = "PENDING" | "UNDERPAID" | "PAID" | "OVERPAID";
 export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
 export type SettlementStatus = "PENDING" | "SENT" | "FAILED";
-export type EventMatch = "MATCHED" | "NO_MUXED_ID" | "UNKNOWN_MUXED_ID" | "ASSET_MISMATCH";
+export type EventMatch = "MATCHED" | "NO_MUXED_ID" | "UNKNOWN_MUXED_ID" | "ASSET_MISMATCH" | "EXPIRED";
+export type RefundReason = "OVERPAYMENT" | "UNKNOWN_INVOICE" | "WRONG_ASSET" | "EXPIRED";
+export type RefundStatus = "PENDING" | "SENT" | "FAILED";
 
 // uint64 ids and i128 amounts do not fit SQLite's signed 64-bit INTEGER, so both are stored as decimal TEXT.
 export interface MerchantRow {
@@ -24,6 +26,25 @@ export interface SettlementRow {
   tx_hash: string | null;
   status: SettlementStatus;
   error: string | null;
+  /** JSON array of { to, amount, label } actually paid in the payout transaction. */
+  breakdown: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RefundRow {
+  id: number;
+  event_id: string;
+  invoice_id: string | null;
+  reason: RefundReason;
+  asset_contract_id: string;
+  to_address: string;
+  amount: string;
+  status: RefundStatus;
+  tx_hash: string | null;
+  error: string | null;
+  /** Set just before the transaction is submitted; NULL means it is safe to (re)submit. */
+  attempted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -39,6 +60,10 @@ export interface InvoiceRow {
   w_address: string;
   status: InvoiceStatus;
   webhook_url: string | null;
+  /** ISO time after which payments are refunded instead of credited. */
+  expires_at: string | null;
+  /** JSON array of { to, bps, label } paid alongside the merchant on settlement. */
+  splits: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -147,6 +172,32 @@ CREATE TABLE IF NOT EXISTS settlements (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_settlements_invoice ON settlements (invoice_id);
+
+-- Money sent back to the payer. One refund per deposit event (UNIQUE event_id), so a replayed
+-- event can never be refunded twice. The row is inserted in the same transaction as the event.
+CREATE TABLE IF NOT EXISTS refunds (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id          TEXT NOT NULL UNIQUE REFERENCES events (id),
+  invoice_id        TEXT REFERENCES invoices (id),
+  reason            TEXT NOT NULL,
+  asset_contract_id TEXT NOT NULL,
+  to_address        TEXT NOT NULL,
+  amount            TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','SENT','FAILED')),
+  tx_hash           TEXT,
+  error             TEXT,
+  attempted_at      TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_invoice ON refunds (invoice_id);
+
+-- Pay-per-request: an invoice buys exactly one response.
+CREATE TABLE IF NOT EXISTS paywall_access (
+  invoice_id  TEXT PRIMARY KEY REFERENCES invoices (id),
+  resource    TEXT NOT NULL,
+  consumed_at TEXT
+);
 `;
 
 const now = (): string => new Date().toISOString();
@@ -160,12 +211,16 @@ export const openDb = (dbPath: string) => {
   // Databases created before merchants existed: add the column in place.
   const invoiceCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('invoices')").all();
   if (!invoiceCols.some((c) => c.name === "merchant_id")) sql.exec("ALTER TABLE invoices ADD COLUMN merchant_id TEXT REFERENCES merchants (id)");
+  if (!invoiceCols.some((c) => c.name === "expires_at")) sql.exec("ALTER TABLE invoices ADD COLUMN expires_at TEXT");
+  if (!invoiceCols.some((c) => c.name === "splits")) sql.exec("ALTER TABLE invoices ADD COLUMN splits TEXT");
+  const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
+  if (!settlementCols.some((c) => c.name === "breakdown")) sql.exec("ALTER TABLE settlements ADD COLUMN breakdown TEXT");
   sql.exec("CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices (merchant_id, created_at DESC)");
 
   const stmts = {
     insertInvoice: sql.prepare(
-      `INSERT INTO invoices (id, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, created_at, updated_at)
-       VALUES (@id, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @ts, @ts)`,
+      `INSERT INTO invoices (id, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, created_at, updated_at)
+       VALUES (@id, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @ts, @ts)`,
     ),
     invoiceById: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE id = ?"),
     invoiceByMuxedId: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE muxed_id = ?"),
@@ -175,7 +230,25 @@ export const openDb = (dbPath: string) => {
     insertMerchant: sql.prepare("INSERT INTO merchants (id, name, api_key_hash, payout_address, created_at) VALUES (?, ?, ?, ?, ?)"),
     merchantById: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE id = ?"),
     merchantByKeyHash: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE api_key_hash = ?"),
-    insertSettlement: sql.prepare("INSERT INTO settlements (invoice_id, amount, to_address, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"),
+    insertSettlement: sql.prepare("INSERT INTO settlements (invoice_id, amount, to_address, breakdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"),
+    insertRefund: sql.prepare(
+      `INSERT OR IGNORE INTO refunds (event_id, invoice_id, reason, asset_contract_id, to_address, amount, created_at, updated_at)
+       VALUES (@event_id, @invoice_id, @reason, @asset_contract_id, @to_address, @amount, @ts, @ts)`,
+    ),
+    refundById: sql.prepare<[number], RefundRow>("SELECT * FROM refunds WHERE id = ?"),
+    markRefundAttempted: sql.prepare("UPDATE refunds SET attempted_at = ?, updated_at = ? WHERE id = ? AND status = 'PENDING' AND attempted_at IS NULL"),
+    updateRefund: sql.prepare("UPDATE refunds SET status = ?, tx_hash = ?, error = ?, updated_at = ? WHERE id = ?"),
+    refundsForInvoices: sql.prepare<[string], RefundRow>(
+      "SELECT r.* FROM refunds r, json_each(?) j WHERE r.invoice_id = j.value ORDER BY r.id",
+    ),
+    unattemptedRefunds: sql.prepare<[], RefundRow>("SELECT * FROM refunds WHERE status = 'PENDING' AND attempted_at IS NULL ORDER BY id"),
+    listRefundsForMerchant: sql.prepare<[string, number], RefundRow>(
+      `SELECT r.* FROM refunds r LEFT JOIN invoices i ON i.id = r.invoice_id
+       WHERE r.invoice_id IS NULL OR i.merchant_id = ? ORDER BY r.id DESC LIMIT ?`,
+    ),
+    insertAccess: sql.prepare("INSERT INTO paywall_access (invoice_id, resource) VALUES (?, ?)"),
+    getAccess: sql.prepare<[string], { invoice_id: string; resource: string; consumed_at: string | null }>("SELECT * FROM paywall_access WHERE invoice_id = ?"),
+    consumeAccess: sql.prepare("UPDATE paywall_access SET consumed_at = ? WHERE invoice_id = ? AND consumed_at IS NULL"),
     updateSettlement: sql.prepare("UPDATE settlements SET status = ?, tx_hash = ?, error = ?, updated_at = ? WHERE id = ?"),
     settlementById: sql.prepare<[number], SettlementRow>("SELECT * FROM settlements WHERE id = ?"),
     settlementsForInvoices: sql.prepare<[string], SettlementRow>(
@@ -223,8 +296,9 @@ export const openDb = (dbPath: string) => {
     getMerchantByKeyHash: (hash: string) => stmts.merchantByKeyHash.get(hash),
 
     insertInvoice: (
-      i: Pick<InvoiceRow, "id" | "order_ref" | "asset_contract_id" | "expected_amount" | "muxed_id" | "w_address" | "webhook_url"> & { merchant_id?: string | null },
-    ) => stmts.insertInvoice.run({ merchant_id: null, ...i, ts: now() }),
+      i: Pick<InvoiceRow, "id" | "order_ref" | "asset_contract_id" | "expected_amount" | "muxed_id" | "w_address" | "webhook_url"> &
+        Partial<Pick<InvoiceRow, "merchant_id" | "expires_at" | "splits">>,
+    ) => stmts.insertInvoice.run({ merchant_id: null, expires_at: null, splits: null, ...i, ts: now() }),
     getInvoice: (id: string) => stmts.invoiceById.get(id),
     getInvoiceByMuxedId: (muxedId: string) => stmts.invoiceByMuxedId.get(muxedId),
     listInvoices: (merchantId: string, limit: number) => stmts.listInvoices.all(merchantId, limit),
@@ -236,10 +310,28 @@ export const openDb = (dbPath: string) => {
     listEvents: (limit: number) => stmts.listEvents.all(limit),
     listEventsForMerchant: (merchantId: string, limit: number) => stmts.listEventsForMerchant.all(merchantId, limit),
 
-    insertSettlement: (invoiceId: string, amount: string, to: string): number => {
+    insertSettlement: (invoiceId: string, amount: string, to: string, breakdown: string | null = null): number => {
       const ts = now();
-      return Number(stmts.insertSettlement.run(invoiceId, amount, to, ts, ts).lastInsertRowid);
+      return Number(stmts.insertSettlement.run(invoiceId, amount, to, breakdown, ts, ts).lastInsertRowid);
     },
+
+    /** Returns the new refund id, or undefined when this event already has a refund. */
+    insertRefund: (r: Pick<RefundRow, "event_id" | "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount">): number | undefined => {
+      const res = stmts.insertRefund.run({ ...r, ts: now() });
+      return res.changes === 1 ? Number(res.lastInsertRowid) : undefined;
+    },
+    getRefund: (id: number) => stmts.refundById.get(id),
+    /** Claims a refund for submission. False if it was already attempted or is no longer pending. */
+    markRefundAttempted: (id: number): boolean => { const ts = now(); return stmts.markRefundAttempted.run(ts, ts, id).changes === 1; },
+    updateRefund: (id: number, status: RefundStatus, txHash: string | null, error: string | null) => stmts.updateRefund.run(status, txHash, error, now(), id),
+    refundsForInvoices: (ids: string[]) => stmts.refundsForInvoices.all(JSON.stringify(ids)),
+    unattemptedRefunds: () => stmts.unattemptedRefunds.all(),
+    listRefundsForMerchant: (merchantId: string, limit: number) => stmts.listRefundsForMerchant.all(merchantId, limit),
+
+    insertAccess: (invoiceId: string, resource: string) => stmts.insertAccess.run(invoiceId, resource),
+    getAccess: (invoiceId: string) => stmts.getAccess.get(invoiceId),
+    /** True exactly once per invoice. */
+    consumeAccess: (invoiceId: string): boolean => stmts.consumeAccess.run(now(), invoiceId).changes === 1,
     updateSettlement: (id: number, status: SettlementStatus, txHash: string | null, error: string | null) =>
       stmts.updateSettlement.run(status, txHash, error, now(), id),
     getSettlement: (id: number) => stmts.settlementById.get(id),

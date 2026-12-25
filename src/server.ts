@@ -7,9 +7,10 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { z } from "zod";
 import { loadConfig, log, type Config } from "./config";
 import QRCode from "qrcode";
-import { openDb, type EventRow, type InvoiceRow, type MerchantRow, type SettlementRow } from "./db";
+import { openDb, type EventRow, type InvoiceRow, type MerchantRow, type RefundRow, type SettlementRow } from "./db";
 import { createPoller } from "./poller";
-import { SettlementError, createSettler, settledStroops } from "./settlement";
+import { createRefunder, overpaymentRefundStroops } from "./refund";
+import { SettlementError, createSettler, parseSplits, settledStroops } from "./settlement";
 import { StellarError, decodeWAddress, encodeWAddress, fromStroops, isValidPayoutAddress, submitSacTransfer, toStroops } from "./stellar";
 import { createWebhookDispatcher, verifySignature } from "./webhook";
 
@@ -55,6 +56,19 @@ const createInvoiceSchema = z.object({
     .max(2000)
     .optional()
     .or(z.literal("").transform(() => undefined)),
+  // After this many minutes, payments are refunded to the sender instead of credited.
+  expiresInMinutes: z.coerce.number().positive().max(60 * 24 * 365).optional(),
+  // Other parties paid in the same payout transaction as the merchant (marketplace seller, affiliate...).
+  splits: z
+    .array(
+      z.object({
+        to: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address"),
+        bps: z.number().int().min(1).max(10_000),
+        label: z.string().trim().min(1).max(40).optional(),
+      }),
+    )
+    .max(5)
+    .optional(),
 });
 
 const payTestSchema = z.object({ amount: amountSchema.optional() });
@@ -75,7 +89,9 @@ export const createApp = (config: Config) => {
   const db = openDb(config.DB_PATH);
   const webhooks = createWebhookDispatcher(db, config.WEBHOOK_SECRET);
   const settler = createSettler(db, config, webhooks);
+  const refunder = createRefunder(db, config, webhooks);
   const poller = createPoller(db, config, webhooks, {
+    onRefundQueued: (refundId) => refunder.dispatch(refundId),
     onStatusChange: (invoiceId, status) => {
       if (config.AUTO_SETTLE && settler.enabled && (status === "PAID" || status === "OVERPAID")) settler.settleInBackground(invoiceId);
     },
@@ -88,7 +104,23 @@ export const createApp = (config: Config) => {
   ];
   const assetCode = (contractId: string): string => assets.find((a) => a.contractId === contractId)?.code ?? `${contractId.slice(0, 4)}…${contractId.slice(-4)}`;
 
-  const toInvoiceDto = (row: InvoiceRow, events: EventRow[], settlements: SettlementRow[]) => ({
+  const toRefundDto = (r: RefundRow) => ({
+    id: r.id,
+    invoiceId: r.invoice_id,
+    reason: r.reason,
+    status: r.status,
+    asset: assetCode(r.asset_contract_id),
+    amount: fromStroops(r.amount),
+    to: r.to_address,
+    txHash: r.tx_hash,
+    error: r.error,
+    explorerUrl: r.tx_hash ? `${EXPLORER_TX}${r.tx_hash}` : null,
+    createdAt: r.created_at,
+  });
+  const isExpired = (row: InvoiceRow): boolean =>
+    row.expires_at !== null && Date.now() > Date.parse(row.expires_at) && row.status !== "PAID" && row.status !== "OVERPAID";
+
+  const toInvoiceDto = (row: InvoiceRow, events: EventRow[], settlements: SettlementRow[], refunds: RefundRow[]) => ({
     id: row.id,
     orderRef: row.order_ref,
     status: row.status,
@@ -97,7 +129,11 @@ export const createApp = (config: Config) => {
     expectedAmount: fromStroops(row.expected_amount),
     receivedAmount: fromStroops(row.received_amount),
     settledAmount: fromStroops(settledStroops(settlements.filter((s) => s.status === "SENT"))),
-    unsettledAmount: fromStroops(BigInt(row.received_amount) - settledStroops(settlements)),
+    unsettledAmount: fromStroops(BigInt(row.received_amount) - overpaymentRefundStroops(refunds) - settledStroops(settlements)),
+    refundedAmount: fromStroops(refunds.filter((r) => r.status === "SENT").reduce((sum, r) => sum + BigInt(r.amount), 0n)),
+    expiresAt: row.expires_at,
+    expired: isExpired(row),
+    splits: parseSplits(row.splits),
     muxedId: row.muxed_id, // uint64 as a decimal string (exceeds JS safe integers)
     wAddress: row.w_address,
     checkoutPath: `/pay/${row.id}`,
@@ -117,9 +153,11 @@ export const createApp = (config: Config) => {
       to: s.to_address,
       txHash: s.tx_hash,
       error: s.error,
+      breakdown: (s.breakdown ? (JSON.parse(s.breakdown) as { to: string; amount: string; label: string }[]) : []).map((l) => ({ ...l, amount: fromStroops(l.amount) })),
       explorerUrl: s.tx_hash ? `${EXPLORER_TX}${s.tx_hash}` : null,
       createdAt: s.created_at,
     })),
+    refunds: refunds.map(toRefundDto),
     txHashes: [...new Set(events.map((e) => e.tx_hash))],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -134,7 +172,8 @@ export const createApp = (config: Config) => {
     };
     const ev = group(db.eventsForInvoices(ids));
     const st = group(db.settlementsForInvoices(ids));
-    return rows.map((r) => toInvoiceDto(r, ev.get(r.id) ?? [], st.get(r.id) ?? []));
+    const rf = group(db.refundsForInvoices(ids));
+    return rows.map((r) => toInvoiceDto(r, ev.get(r.id) ?? [], st.get(r.id) ?? [], rf.get(r.id) ?? []));
   };
   const invoiceDto = (row: InvoiceRow) => {
     const [dto] = invoiceDtos([row]);
@@ -182,6 +221,9 @@ export const createApp = (config: Config) => {
       assets,
       demoPayer: payerPublicKey,
       settlementEnabled: settler.enabled,
+      autoRefund: refunder.enabled,
+      platformFeeBps: config.PLATFORM_FEE_ADDRESS ? config.PLATFORM_FEE_BPS : 0,
+      paywallPrice: config.PAYWALL_PRICE,
       autoSettle: config.AUTO_SETTLE && settler.enabled,
       explorerTxBase: EXPLORER_TX,
       poller: poller.status(),
@@ -217,6 +259,10 @@ export const createApp = (config: Config) => {
     }
     const assetContractId = body.assetContractId ?? byCode;
     if (!assetContractId) throw new ApiError(400, "VALIDATION_ERROR", "pass `asset` (code) or `assetContractId`");
+    const feeBps = config.PLATFORM_FEE_ADDRESS ? config.PLATFORM_FEE_BPS : 0;
+    if ((body.splits ?? []).reduce((sum, sp) => sum + sp.bps, 0) + feeBps > 10_000) {
+      throw new ApiError(400, "INVALID_SPLITS", `splits plus the ${feeBps} bps platform fee add up to more than 100%`);
+    }
 
     const id = crypto.randomUUID();
     // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
@@ -233,6 +279,8 @@ export const createApp = (config: Config) => {
           muxed_id: muxedId.toString(),
           w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
           webhook_url: body.webhookUrl ?? null,
+          expires_at: body.expiresInMinutes ? new Date(Date.now() + body.expiresInMinutes * 60_000).toISOString() : null,
+          splits: body.splits?.length ? JSON.stringify(body.splits) : null,
         });
       } catch (err) {
         if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") continue;
@@ -294,6 +342,11 @@ export const createApp = (config: Config) => {
       expectedAmount: dto.expectedAmount,
       receivedAmount: dto.receivedAmount,
       remainingAmount: fromStroops(remaining > 0n ? remaining : 0n),
+      refundedAmount: dto.refundedAmount,
+      refunds: dto.refunds.map((r) => ({ reason: r.reason, status: r.status, amount: r.amount, asset: r.asset, explorerUrl: r.explorerUrl })),
+      expiresAt: dto.expiresAt,
+      expired: dto.expired,
+      autoRefund: refunder.enabled,
       wAddress: dto.wAddress,
       payments: dto.payments,
       testPayAvailable: payerPublicKey !== null,
@@ -351,6 +404,98 @@ export const createApp = (config: Config) => {
       if (err instanceof StellarError) throw new ApiError(502, err.code, err.message, err.details);
       throw err;
     }
+  });
+
+  // Refunds on this merchant's invoices, plus refunds of deposits that matched no invoice at all.
+  app.get("/api/refunds", (req, res) => {
+    res.json({ refunds: db.listRefundsForMerchant(auth(req).id, parse(limitSchema, req.query.limit)).map(toRefundDto) });
+  });
+
+  /* ── pay-per-request (HTTP 402) ──
+   * A resource that costs PAYWALL_PRICE XLM per response. No account, no API key: the first request gets
+   * 402 with a fresh W... address; the client pays it and repeats the request naming the invoice.
+   * Every request is its own invoice, so payment and request are tied together by the address alone. */
+
+  const PAYWALL_RESOURCE = "premium";
+  const PAYWALL_HEADER = "X-Payment-Invoice";
+  const paywallMerchant = (): MerchantRow => {
+    const saved = db.getState("paywall_merchant_id");
+    const existing = saved ? db.getMerchant(saved) : undefined;
+    if (existing) return existing;
+    const payout = config.PLATFORM_FEE_ADDRESS ?? payerPublicKey;
+    if (!payout) throw new ApiError(503, "PAYWALL_NOT_CONFIGURED", "the pay-per-request demo needs DEMO_PAYER_SECRET or PLATFORM_FEE_ADDRESS as its payout address");
+    const id = crypto.randomUUID();
+    // Nobody holds this key: the paywall merchant is operated by the server itself.
+    db.insertMerchant({ id, name: "W-Pay pay-per-request demo", api_key_hash: hashKey(crypto.randomBytes(32).toString("hex")), payout_address: payout });
+    db.setState("paywall_merchant_id", id);
+    const row = db.getMerchant(id);
+    if (!row) throw new ApiError(500, "INTERNAL_ERROR", "paywall merchant could not be created");
+    return row;
+  };
+
+  const paymentRequired = (req: Request, invoice: InvoiceRow, note: string): ApiError => {
+    const origin = `${req.protocol}://${req.get("host") ?? "localhost"}`;
+    return new ApiError(402, "PAYMENT_REQUIRED", note, {
+      invoiceId: invoice.id,
+      status: invoice.status,
+      amount: fromStroops(invoice.expected_amount),
+      asset: assetCode(invoice.asset_contract_id),
+      assetContractId: invoice.asset_contract_id,
+      payTo: invoice.w_address,
+      network: config.STELLAR_NETWORK_PASSPHRASE,
+      expiresAt: invoice.expires_at,
+      checkoutUrl: `${origin}/pay/${invoice.id}`,
+      retry: { method: "GET", url: `${origin}/api/paywall/${PAYWALL_RESOURCE}`, header: PAYWALL_HEADER, value: invoice.id },
+    });
+  };
+
+  app.get(`/api/paywall/${PAYWALL_RESOURCE}`, (req, res) => {
+    const merchant = paywallMerchant();
+    const presented = req.header(PAYWALL_HEADER) ?? (typeof req.query.invoice === "string" ? req.query.invoice : undefined);
+
+    if (presented) {
+      const invoice = db.getInvoice(presented);
+      const access = invoice ? db.getAccess(invoice.id) : undefined;
+      if (!invoice || invoice.merchant_id !== merchant.id || access?.resource !== PAYWALL_RESOURCE) {
+        throw new ApiError(400, "UNKNOWN_PAYMENT", `${PAYWALL_HEADER} does not name a payment request issued for this resource`);
+      }
+      const paid = invoice.status === "PAID" || invoice.status === "OVERPAID";
+      if (!paid) throw paymentRequired(req, invoice, isExpired(invoice) ? "this payment request expired; request again without the header for a new one" : "payment not seen on the network yet; pay the address, then retry");
+      // One payment buys one response.
+      if (!db.consumeAccess(invoice.id)) throw new ApiError(409, "PAYMENT_ALREADY_USED", "this payment was already spent on a response; request again without the header");
+      const payment = db.eventsForInvoices([invoice.id])[0];
+      res.json({
+        resource: PAYWALL_RESOURCE,
+        data: {
+          latestLedger: poller.status().latestLedger,
+          treasuryContractId: config.TREASURY_CONTRACT_ID,
+          note: "This response was unlocked by an on-chain payment to a one-time W... address.",
+          servedAt: new Date().toISOString(),
+        },
+        paidWith: { invoiceId: invoice.id, amount: fromStroops(invoice.received_amount), asset: assetCode(invoice.asset_contract_id), from: payment?.from_address ?? null, txHash: payment?.tx_hash ?? null, explorerUrl: payment ? `${EXPLORER_TX}${payment.tx_hash}` : null },
+      });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    const muxedId = crypto.randomBytes(8).readBigUInt64BE() || 1n;
+    db.transaction(() => {
+      db.insertInvoice({
+        id,
+        merchant_id: merchant.id,
+        order_ref: `402:${PAYWALL_RESOURCE}`,
+        asset_contract_id: config.DEMO_ASSET_CONTRACT_ID,
+        expected_amount: toStroops(config.PAYWALL_PRICE).toString(),
+        muxed_id: muxedId.toString(),
+        w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
+        webhook_url: null,
+        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      db.insertAccess(id, PAYWALL_RESOURCE);
+    });
+    const invoice = db.getInvoice(id);
+    if (!invoice) throw new ApiError(500, "INTERNAL_ERROR", "payment request could not be created");
+    throw paymentRequired(req, invoice, `this resource costs ${config.PAYWALL_PRICE} XLM per request: pay the address, then repeat the request with the ${PAYWALL_HEADER} header`);
   });
 
   app.get("/api/deliveries", (req, res) => {
@@ -422,11 +567,13 @@ export const createApp = (config: Config) => {
     poller,
     webhooks,
     settler,
+    refunder,
     start: (): Promise<number> =>
       new Promise((resolve, reject) => {
         const s = app.listen(config.PORT, config.HOST, () => {
           const addr = s.address();
           webhooks.resumePending();
+          refunder.resumeQueued();
           poller.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);
         });

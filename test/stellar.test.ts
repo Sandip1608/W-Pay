@@ -58,8 +58,10 @@ test("fromStroops formats and round-trips", () => {
 
 test("deriveContractId reproduces the address the treasury was actually deployed to", () => {
   const deployer = "GC23QT6ZFYZB7I57VLKTAOGQABQS7KVKT54QVTXTTZWNKU2DURDVROQB";
+  // v1 treasury (salt "w-pay-treasury") and the current one with split payouts ("w-pay-treasury-v2").
   const derived = deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), TESTNET);
   assert.equal(derived, TREASURY);
+  assert.equal(deriveContractId(deployer, hash(Buffer.from("w-pay-treasury-v2")), TESTNET), "CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3");
   assert.ok(StrKey.isValidContract(derived));
   assert.notEqual(deriveContractId(deployer, hash(Buffer.from("other-salt")), TESTNET), TREASURY);
   assert.notEqual(deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), "Public Global Stellar Network ; September 2015"), TREASURY);

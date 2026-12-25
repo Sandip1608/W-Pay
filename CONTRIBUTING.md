@@ -13,6 +13,7 @@ npm run setup       # only write .env (friendbot payer + derived treasury addres
 npm run treasury:deploy   # deploy contracts/treasury to TREASURY_CONTRACT_ID (idempotent; build wasm first)
 npm run treasury -- balance | withdraw <amount> [to]
 npm run fund:usdc   # swap test XLM for testnet USDC on the demo payer
+npm run agent:402 -- http://127.0.0.1:3000   # pay-per-request client
 ```
 
 `PORT`, `HOST`, `DB_PATH`, `POLL_INTERVAL_MS` are env-overridable. State lives in `data/w-pay.db`; delete the
@@ -57,6 +58,11 @@ Manual checks worth repeating after touching the poller:
    answers 404, same as a missing one. Only the SHA-256 of an API key is stored.
 9. A payout amount is reserved (settlement row inserted) in the same synchronous step that computes it, before
    any `await`. Only definite failures release it.
+10. A refund row is inserted in the same SQLite transaction as its deposit event, at most one per event
+    (`refunds.event_id` is UNIQUE), and is claimed with `markRefundAttempted` before submission. Overpayment
+    refunds are subtracted from what a payout may send.
+11. Never refund or pay out in a token contract that is neither a configured asset nor the invoice's own asset.
+12. One paywall payment buys one response: `consumeAccess` must succeed before the resource is returned.
 
 ## Out of scope (do not add)
 

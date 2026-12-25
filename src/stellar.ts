@@ -211,3 +211,30 @@ export const submitTreasuryWithdraw = async (p: WithdrawParams): Promise<TxResul
     "treasury withdraw (is the treasury deployed, is this key its admin, can the destination hold the asset?)",
   );
 };
+
+export interface PayoutParams extends NetworkParams {
+  adminSecret: string;
+  treasuryContractId: string;
+  assetContractId: string;
+  payments: { to: string; stroops: bigint }[];
+}
+
+/** Treasury `payout(token, [(to, amount)...])`: every recipient is paid in one transaction, or none is. */
+export const submitTreasuryPayout = async (p: PayoutParams): Promise<TxResult> => {
+  if (p.payments.length === 0) throw new StellarError("INVALID_AMOUNT", "payout needs at least one recipient");
+  for (const pay of p.payments) {
+    if (!isValidPayoutAddress(pay.to)) throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
+    if (pay.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amounts must be positive");
+  }
+  return submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call(
+      "payout",
+      new Address(p.assetContractId).toScVal(),
+      // Vec<(Address, i128)>: a tuple is a two-element vec.
+      xdr.ScVal.scvVec(p.payments.map((pay) => xdr.ScVal.scvVec([new Address(pay.to).toScVal(), nativeToScVal(pay.stroops, { type: "i128" })]))),
+    ),
+    "treasury payout (is the treasury deployed, is this key its admin, can every recipient hold the asset?)",
+  );
+};

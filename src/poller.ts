@@ -1,7 +1,7 @@
 import { Address, nativeToScVal, rpc, scValToNative } from "@stellar/stellar-sdk";
 import { log, type Config } from "./config";
-import type { Db, EventMatch, InvoiceRow, InvoiceStatus } from "./db";
-import { UINT64_MAX, fromStroops } from "./stellar";
+import type { Db, EventMatch, InvoiceRow, InvoiceStatus, RefundReason } from "./db";
+import { UINT64_MAX, fromStroops, isValidPayoutAddress, toStroops } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 const CURSOR_KEY = "events_cursor";
@@ -57,7 +57,36 @@ export const decodeTransferEvent = (event: rpc.Api.EventResponse, treasury: stri
 export interface PollerHooks {
   /** Called after commit when a deposit moved an invoice to a new status. */
   onStatusChange?: (invoiceId: string, status: InvoiceStatus) => void;
+  /** Called after commit when a refund row was queued for a deposit. */
+  onRefundQueued?: (refundId: number) => void;
 }
+
+/**
+ * How much of a deposit goes back to the payer, and why. Pure, so it can be tested directly.
+ *  - unknown id, wrong (but real) asset, or an expired invoice: all of it — nothing was credited;
+ *  - a credited deposit that pushes the invoice past its expected amount: only the excess.
+ * Transfers to the bare C... address are left alone (they may be deliberate treasury top-ups), and
+ * so are transfer events from contracts we do not know: the treasury holds nothing real for those.
+ */
+export const refundFor = (p: {
+  match: EventMatch;
+  amount: bigint;
+  assetKnown: boolean;
+  receivedBefore: bigint;
+  expected: bigint;
+  min: bigint;
+}): { amount: bigint; reason: RefundReason } | undefined => {
+  let out: { amount: bigint; reason: RefundReason } | undefined;
+  if (p.match === "UNKNOWN_MUXED_ID" && p.assetKnown) out = { amount: p.amount, reason: "UNKNOWN_INVOICE" };
+  else if (p.match === "ASSET_MISMATCH" && p.assetKnown) out = { amount: p.amount, reason: "WRONG_ASSET" };
+  else if (p.match === "EXPIRED") out = { amount: p.amount, reason: "EXPIRED" };
+  else if (p.match === "MATCHED") {
+    const after = p.receivedBefore + p.amount;
+    const excess = after > p.expected ? after - (p.receivedBefore > p.expected ? p.receivedBefore : p.expected) : 0n;
+    if (excess > 0n) out = { amount: excess, reason: "OVERPAYMENT" };
+  }
+  return out && out.amount >= p.min ? out : undefined;
+};
 
 export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher, hooks: PollerHooks = {}) => {
   const server = new rpc.Server(config.STELLAR_RPC_URL, {
@@ -65,6 +94,9 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     allowHttp: config.STELLAR_RPC_URL.startsWith("http://"),
   });
   const treasury = config.TREASURY_CONTRACT_ID;
+  const knownAssets = new Set([config.DEMO_ASSET_CONTRACT_ID, ...(config.USDC_CONTRACT_ID ? [config.USDC_CONTRACT_ID] : [])]);
+  const autoRefund = config.AUTO_REFUND && Boolean(config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET);
+  const refundMin = toStroops(config.REFUND_MIN);
 
   // No contractIds filter: any asset can pay the treasury. Each event's emitting contract is
   // checked against the invoice's asset afterwards, so a look-alike contract cannot fake a payment.
@@ -86,6 +118,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
 
     const deliveryIds: number[] = [];
     let changed: { invoiceId: string; status: InvoiceStatus } | undefined;
+    let refundId: number | undefined;
     db.transaction(() => {
       const invoice: InvoiceRow | undefined =
         decoded.toMuxedId === undefined ? undefined : db.getInvoiceByMuxedId(decoded.toMuxedId.toString());
@@ -93,6 +126,8 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         decoded.toMuxedId === undefined ? "NO_MUXED_ID"
         : !invoice ? "UNKNOWN_MUXED_ID"
         : invoice.asset_contract_id !== assetContractId ? "ASSET_MISMATCH"
+        // Judged by the ledger close time of the payment, not by when we happened to poll it.
+        : invoice.expires_at && Date.parse(event.ledgerClosedAt) > Date.parse(invoice.expires_at) ? "EXPIRED"
         : "MATCHED";
 
       const inserted = db.insertEvent({
@@ -108,6 +143,28 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         to_muxed_id: decoded.toMuxedId?.toString() ?? null,
       });
       if (!inserted) return; // duplicate event id — already reconciled
+
+      if (autoRefund && isValidPayoutAddress(decoded.from)) {
+        const refund = refundFor({
+          match,
+          amount: decoded.amount,
+          // For a credited deposit the merchant chose the asset; otherwise only refund tokens we know are real.
+          assetKnown: knownAssets.has(assetContractId),
+          receivedBefore: BigInt(invoice?.received_amount ?? "0"),
+          expected: BigInt(invoice?.expected_amount ?? "0"),
+          min: refundMin,
+        });
+        if (refund) {
+          refundId = db.insertRefund({
+            event_id: event.id,
+            invoice_id: invoice?.id ?? null,
+            reason: refund.reason,
+            asset_contract_id: assetContractId,
+            to_address: decoded.from,
+            amount: refund.amount.toString(),
+          });
+        }
+      }
 
       if (match !== "MATCHED" || !invoice) {
         log("warn", "transfer to treasury not matched to an invoice", { eventId: event.id, match, txHash: event.txHash });
@@ -150,6 +207,9 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     for (const id of deliveryIds) webhooks.dispatch(id); // after commit
     // TS cannot see the assignment inside the transaction callback.
     const moved = changed as { invoiceId: string; status: InvoiceStatus } | undefined;
+    const queued = refundId as number | undefined;
+    // Refund first: its reservation is already committed, so a payout triggered below cannot spend it.
+    if (queued !== undefined) hooks.onRefundQueued?.(queued);
     if (moved) hooks.onStatusChange?.(moved.invoiceId, moved.status);
   };
 

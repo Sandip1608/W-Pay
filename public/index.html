@@ -89,6 +89,7 @@
   <header>
     <h1><span>W</span>-Pay</h1>
     <div class="tagline">One treasury contract, unlimited invoice addresses. Stellar Protocol 30 · CAP-84 · testnet.</div>
+    <a href="/paywall.html" style="font-size:13px;white-space:nowrap">Pay-per-request demo ↗</a>
     <div class="sync" title="getEvents poller"><i class="dot" id="dot"></i><span id="sync">connecting…</span></div>
   </header>
 
@@ -137,7 +138,10 @@
       <form id="form">
         <label>Order ref<input name="orderRef" required maxlength="120" autocomplete="off"></label>
         <label>Expected amount<input name="expectedAmount" required inputmode="decimal" value="1.5" autocomplete="off"></label>
-        <label class="wide">Asset<select name="asset" required></select></label>
+        <label>Asset<select name="asset" required></select></label>
+        <label>Expires in minutes (optional)<input name="expiresInMinutes" inputmode="decimal" placeholder="never" autocomplete="off"></label>
+        <label>Split with address (optional)<input class="mono" name="splitTo" placeholder="G… or C…" spellcheck="false" autocomplete="off"></label>
+        <label>Their share, %<input name="splitPct" inputmode="decimal" placeholder="e.g. 10" autocomplete="off"></label>
         <label class="wide">Webhook URL (optional — prefilled with the built-in demo receiver)<input class="mono" name="webhookUrl" type="url" spellcheck="false" autocomplete="off"></label>
         <div class="row wide" style="grid-column:1/-1">
           <button type="submit">Create invoice</button>
@@ -282,6 +286,14 @@ const renderInvoices = (invoices) => {
     const payout = el("div", { className: "txs" }, ...inv.settlements.map((s) => s.txHash
       ? el("a", { className: "mono", href: s.explorerUrl, target: "_blank", rel: "noopener", textContent: `${s.amount} · ${short(s.txHash, 6, 6)} ↗`, title: `to ${s.to}` })
       : el("span", { className: "muted", style: "font-size:12px", textContent: `${s.status}${s.error ? `: ${s.error.slice(0, 60)}` : ""}`, title: s.error || "" })));
+    for (const s of inv.settlements) {
+      if (s.txHash && s.breakdown.length > 1) payout.append(el("span", { className: "muted", style: "font-size:12px", textContent: s.breakdown.map((l) => `${l.amount} ${l.label}`).join(" + ") }));
+    }
+    for (const r of inv.refunds) {
+      payout.append(r.txHash
+        ? el("a", { className: "mono", href: r.explorerUrl, target: "_blank", rel: "noopener", textContent: `↩ ${r.amount} refunded ↗`, title: `${r.reason} → ${r.to}` })
+        : el("span", { className: "muted", style: "font-size:12px", textContent: `↩ refund ${r.amount} ${r.status.toLowerCase()}`, title: r.error || r.reason }));
+    }
     if (Number(inv.unsettledAmount) > 0 && inv.status !== "PENDING" && cfg?.settlementEnabled) {
       const sb = el("button", { className: "sm ghost", type: "button", disabled: settling.has(inv.id), textContent: settling.has(inv.id) ? "Paying out…" : `Pay out ${inv.unsettledAmount}`, title: "Send the received funds from the treasury to your payout address" });
       sb.addEventListener("click", () => settle(inv));
@@ -293,7 +305,7 @@ const renderInvoices = (invoices) => {
       el("td", { textContent: inv.orderRef }),
       el("td", {}, el("span", { className: "addr" }, el("span", { className: "mono", textContent: short(inv.wAddress, 8, 8), title: inv.wAddress }), copyBtn(inv.wAddress))),
       el("td", { className: "num", textContent: `${inv.receivedAmount} / ${inv.expectedAmount} ${inv.asset}` }),
-      el("td", {}, el("span", { className: `badge ${inv.status}`, textContent: inv.status })),
+      el("td", {}, el("span", { className: `badge ${inv.status}`, textContent: inv.status }), inv.expired ? el("div", { className: "muted", style: "font-size:12px", textContent: "expired" }) : null),
       el("td", {}, inv.payments.length ? txs : el("span", { className: "muted", textContent: "—" })),
       el("td", {}, payout.childNodes.length ? payout : el("span", { className: "muted", textContent: "—" })),
       el("td", {}, actions),
@@ -312,7 +324,9 @@ const renderDeliveries = (deliveries) => {
   }
   body.replaceChildren(...deliveries.map((d) => {
     const det = el("details", { open: openPayloads.has(d.id) },
-      el("summary", { textContent: d.payload.type === "invoice.settled" ? `${d.payload.type} → ${d.payload.settlement.amount} paid out` : `${d.payload.type} → ${d.payload.invoice.status}` }),
+      el("summary", { textContent: d.payload.type === "invoice.settled" ? `${d.payload.type} → ${d.payload.settlement.amount} paid out`
+        : d.payload.type === "invoice.refunded" ? `${d.payload.type} → ${d.payload.refund.amount} back to payer (${d.payload.refund.reason})`
+        : `${d.payload.type} → ${d.payload.invoice.status}` }),
       el("pre", { textContent: `X-Signature-256: ${d.signature}\n\n${JSON.stringify(d.payload, null, 2)}` }));
     det.addEventListener("toggle", () => (det.open ? openPayloads.add(d.id) : openPayloads.delete(d.id)));
     return el("tr", {},
@@ -380,8 +394,12 @@ $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.currentTarget;
   const data = Object.fromEntries(new FormData(f));
+  const { splitTo, splitPct, expiresInMinutes, ...rest } = data;
+  const body = { ...rest };
+  if (String(expiresInMinutes).trim()) body.expiresInMinutes = Number(expiresInMinutes);
+  if (String(splitTo).trim()) body.splits = [{ to: String(splitTo).trim(), bps: Math.round(Number(splitPct || 0) * 100), label: "partner" }];
   try {
-    const inv = await post("/api/invoices", data);
+    const inv = await post("/api/invoices", body);
     setMsg($("formMsg"), `Created ${inv.orderRef} → ${short(inv.wAddress, 8, 8)}`, "ok");
     f.orderRef.value = `ORDER-${Math.floor(1000 + Math.random() * 9000)}`;
     refresh();

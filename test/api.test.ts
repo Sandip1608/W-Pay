@@ -11,7 +11,11 @@ process.env.LOG_SILENT = "1";
 // The HTTP layer only: the app is served without starting the poller, so no network is needed.
 const TREASURY = StrKey.encodeContract(crypto.randomBytes(32));
 const USDC = StrKey.encodeContract(crypto.randomBytes(32));
-const config = loadConfig({ TREASURY_CONTRACT_ID: TREASURY, USDC_CONTRACT_ID: USDC, DB_PATH: ":memory:", STELLAR_RPC_URL: "http://127.0.0.1:9" });
+const FEE_ADDRESS = Keypair.random().publicKey();
+const config = loadConfig({
+  TREASURY_CONTRACT_ID: TREASURY, USDC_CONTRACT_ID: USDC, DB_PATH: ":memory:", STELLAR_RPC_URL: "http://127.0.0.1:9",
+  PLATFORM_FEE_ADDRESS: FEE_ADDRESS, PLATFORM_FEE_BPS: "250", PAYWALL_PRICE: "0.05",
+});
 const server = createApp(config);
 let base = "";
 let http: ReturnType<typeof server.app.listen>;
@@ -25,10 +29,10 @@ after(async () => {
   server.db.close();
 });
 
-const call = async (method: string, url: string, body?: unknown, key?: string) => {
+const call = async (method: string, url: string, body?: unknown, key?: string, extra: Record<string, string> = {}) => {
   const res = await fetch(base + url, {
     method,
-    headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
+    headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...extra },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -127,4 +131,65 @@ test("checkout QR is an SVG and the checkout page is served", async () => {
   const page = await call("GET", `/pay/${inv.id}`);
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
+});
+
+test("invoices accept an expiry and splits, and reject splits above 100% including the platform fee", async () => {
+  const m = await signup("Marketplace");
+  const partner = Keypair.random().publicKey();
+  const ok = await call("POST", "/api/invoices", { orderRef: "s1", asset: "XLM", expectedAmount: "10", expiresInMinutes: 15, splits: [{ to: partner, bps: 1000, label: "seller" }] }, m.apiKey);
+  assert.equal(ok.status, 201);
+  assert.deepEqual(ok.json.splits, [{ to: partner, bps: 1000, label: "seller" }]);
+  assert.equal(ok.json.expired, false);
+  const minutes = (Date.parse(ok.json.expiresAt) - Date.now()) / 60_000;
+  assert.ok(minutes > 14 && minutes <= 15);
+  // 9800 + the 250 bps platform fee configured for this test is over 100%.
+  assert.equal((await call("POST", "/api/invoices", { orderRef: "s2", asset: "XLM", expectedAmount: "10", splits: [{ to: partner, bps: 9800 }] }, m.apiKey)).json.code, "INVALID_SPLITS");
+  assert.equal((await call("POST", "/api/invoices", { orderRef: "s3", asset: "XLM", expectedAmount: "10", splits: [{ to: "nope", bps: 100 }] }, m.apiKey)).status, 400);
+  const pub = await call("GET", `/api/public/invoices/${ok.json.id}`);
+  assert.ok(!pub.text.includes(partner)); // who shares the money is not the payer's business
+});
+
+test("an expired unpaid invoice is reported as expired", async () => {
+  const m = await signup("Expiry");
+  const inv = (await call("POST", "/api/invoices", { orderRef: "e1", asset: "XLM", expectedAmount: "1", expiresInMinutes: 0.0005 }, m.apiKey)).json;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal((await call("GET", `/api/invoices/${inv.id}`, undefined, m.apiKey)).json.expired, true);
+  assert.equal((await call("GET", `/api/public/invoices/${inv.id}`)).json.expired, true);
+});
+
+test("pay-per-request: 402 with a one-time address, 200 once paid, and one response per payment", async () => {
+  const url = "/api/paywall/premium";
+  const first = await call("GET", url);
+  assert.equal(first.status, 402);
+  assert.equal(first.json.code, "PAYMENT_REQUIRED");
+  const d = first.json.details;
+  assert.equal(d.amount, "0.05");
+  assert.equal(d.asset, "XLM");
+  assert.equal((await call("GET", `/api/decode/${d.payTo}`)).json.contractId, TREASURY);
+  assert.deepEqual([d.retry.header, d.retry.value], ["X-Payment-Invoice", d.invoiceId]);
+
+  // Every request is a different invoice and address.
+  const second = await call("GET", url);
+  assert.notEqual(second.json.details.payTo, d.payTo);
+
+  const header = { "X-Payment-Invoice": d.invoiceId };
+  const unpaid = await call("GET", url, undefined, undefined, header);
+  assert.equal(unpaid.status, 402);
+  assert.equal(unpaid.json.details.invoiceId, d.invoiceId); // same request, not a new one
+
+  assert.equal((await call("GET", url, undefined, undefined, { "X-Payment-Invoice": "not-an-invoice" })).status, 400);
+  // An ordinary merchant invoice cannot be presented as payment for this resource.
+  const m = await signup("Other");
+  const foreign = (await call("POST", "/api/invoices", { orderRef: "x", asset: "XLM", expectedAmount: "0.05" }, m.apiKey)).json;
+  server.db.updateInvoice(foreign.id, "500000", "PAID");
+  assert.equal((await call("GET", url, undefined, undefined, { "X-Payment-Invoice": foreign.id })).status, 400);
+
+  // What the poller does when it sees the on-chain payment.
+  server.db.updateInvoice(d.invoiceId, "500000", "PAID");
+  const paid = await call("GET", url, undefined, undefined, header);
+  assert.equal(paid.status, 200);
+  assert.equal(paid.json.paidWith.invoiceId, d.invoiceId);
+  const reused = await call("GET", url, undefined, undefined, header);
+  assert.equal(reused.status, 409);
+  assert.equal(reused.json.code, "PAYMENT_ALREADY_USED");
 });

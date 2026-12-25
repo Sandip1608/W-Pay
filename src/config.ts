@@ -31,6 +31,22 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // Send money back automatically: overpayments, payments to unknown ids, wrong asset, expired invoices.
+  AUTO_REFUND: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true" || v === "1"),
+  // Refunds below this (asset units) are not worth the network fee and are skipped.
+  REFUND_MIN: z.string().default("0.01"),
+  // Platform fee taken on every payout, in basis points (100 = 1%), sent to PLATFORM_FEE_ADDRESS.
+  PLATFORM_FEE_BPS: z.coerce.number().int().min(0).max(5000).default(0),
+  PLATFORM_FEE_ADDRESS: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || StrKey.isValidEd25519PublicKey(v) || StrKey.isValidContract(v), "must be a G... or C... address"),
+  // Pay-per-request demo: price (XLM) of one response from /api/paywall/premium.
+  PAYWALL_PRICE: z.string().default("0.05"),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

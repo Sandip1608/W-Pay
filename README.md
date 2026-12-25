@@ -1,7 +1,8 @@
 # W-Pay
 
 Accept XLM and USDC on Stellar with a unique payment address per invoice — no memos, no per-customer
-accounts — and get paid out to your own wallet.
+accounts. Mistaken payments refund themselves, payouts can be split between several parties in one
+transaction, and the same mechanism charges per API request over HTTP 402.
 
 Built on **Protocol 30 (Bell) / CAP-84 muxed contract addresses**: one treasury contract (`C...`) becomes
 unlimited invoice addresses (`W...` = `C...` + a `uint64` id). Built for *Stellar Hacks: Full Orbit*.
@@ -42,27 +43,81 @@ Both solve the same problem today in one of two ways, and both hurt:
 4. **Signed webhooks** when an invoice becomes `UNDERPAID`, `PAID` or `OVERPAID`, and when it is paid out.
 5. **Payouts**: `POST /api/invoices/:id/settle` moves what the invoice received from the treasury to the
    merchant's payout address — or set `AUTO_SETTLE=true` and it happens the moment an invoice is paid.
+6. **Automatic refunds**, **split payouts** and **pay-per-request** — the next section.
+
+## What the address-per-invoice design makes possible
+
+Every deposit event names the sender and the invoice id, and all funds sit in one contract the service can
+instruct. Three things follow that a memo field or a pile of per-customer accounts cannot do.
+
+### 1. Mistaken payments refund themselves
+
+| Situation | What happens |
+| --- | --- |
+| Customer pays more than the invoice | The excess goes back to the sending address; the merchant is owed exactly the invoiced amount |
+| Payment to an address that belongs to no invoice | All of it goes back |
+| Payment in the wrong asset (USDC to an XLM invoice) | All of it goes back, in the asset that was sent |
+| Payment after the invoice expired (`expiresInMinutes`) | Not credited; all of it goes back |
+
+The refund row is written in the same database transaction that records the deposit, one per deposit event,
+so a replayed event cannot refund twice and a payout cannot spend money that is on its way back. Refunds
+below `REFUND_MIN` (default 0.01) are skipped because they cost more in fees than they return. A signed
+`invoice.refunded` webhook is sent. Turn it off with `AUTO_REFUND=false`.
+
+Not refunded: transfers to the bare `C...` address (they may be deliberate treasury top-ups) and `transfer`
+events from token contracts the service does not know, since the treasury holds nothing real for those.
+
+### 2. Split payouts in one transaction
+
+An invoice can name up to five other recipients by share (`splits: [{ to, bps, label }]`), and the operator
+can take a platform fee (`PLATFORM_FEE_BPS`, `PLATFORM_FEE_ADDRESS`). On payout the treasury's
+`payout(token, [(recipient, amount)...])` pays the merchant, the partners and the platform together: either
+everyone is paid or nobody is. That is the marketplace case — seller, platform and affiliate — without an
+escrow contract per order. Shares round down and the merchant receives the remainder, so no stroop is lost.
+
+### 3. Pay-per-request over HTTP 402
+
+`GET /api/paywall/premium` costs `PAYWALL_PRICE` XLM per response, with no account and no API key:
+
+```
+GET /api/paywall/premium                    → 402  { details: { amount, asset, payTo: "W...", invoiceId, retry } }
+   (client pays `amount` to `payTo` on-chain)
+GET /api/paywall/premium
+    X-Payment-Invoice: <invoiceId>          → 200  { data, paidWith: { txHash, from } }
+    (same header again)                     → 409  PAYMENT_ALREADY_USED
+```
+
+Each request gets its own one-time `W...` address, so the payment itself identifies the request — there is
+nothing for the client to sign up for or attach. `npm run agent:402` is a script that holds its own key and
+does all three steps the way a third-party program or AI agent would; `/paywall.html` runs the same flow in
+the browser. The response shape is this project's own, in the spirit of x402 but not wire-compatible with it.
+
+<img src="docs/paywall.png" width="420" alt="Pay-per-request demo: 402, on-chain payment, 200, then 409 on reuse">
 
 ## Live on testnet
 
 | What | Value |
 | --- | --- |
-| Treasury contract | [`CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U`](https://stellar.expert/explorer/testnet/contract/CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U) |
-| Treasury wasm hash | `db382b2e0190051b492e65a4d0e032ddb39c305fb2c54a92fd894dbcc85bbeae` |
+| Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
+| Treasury wasm hash | `cff363b4837dbed811310f18466b593d2fb5d0ceef33576c2f9ec9c7313bd2f9` |
 | Deployer / admin / demo payer | `GC23QT6ZFYZB7I57VLKTAOGQABQS7KVKT54QVTXTTZWNKU2DURDVROQB` |
-| Asset (native XLM SAC) | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
-| Wasm upload tx | [`3d099519…0c48374f`](https://stellar.expert/explorer/testnet/tx/3d0995194e736abbdb2e7a4cb8279566ed3fa946788866895ac96bae0c48374f) |
-| Contract deploy tx | [`ecd258f7…b79c3996`](https://stellar.expert/explorer/testnet/tx/ecd258f76bdea6194fe3c38753b439e04ebeb65f85114bc762dd7c30b79c3996) |
-| Invoice payment to a `W...` address → `PAID` | [`63d853bc…85ffa204`](https://stellar.expert/explorer/testnet/tx/63d853bc15faddc95e397932a896d64759efb36aee791f1f62b0b85385ffa204) |
-| Payment to an unknown id → stored, not credited | [`6dd1b8f3…f73f80c4`](https://stellar.expert/explorer/testnet/tx/6dd1b8f3685ee50268ff0fc14c64d8ce8a843a38580c9f63df377e1df73f80c4) |
-| Treasury `withdraw` of 3 XLM by the admin | [`17f63426…48d4df95`](https://stellar.expert/explorer/testnet/tx/17f634263a5b2988a8592e31f54a4451bf481c578e4da718e2f0d1ca48d4df95) |
-| USDC invoice paid to a `W...` address → `PAID` | [`89fc332a…f9c22215`](https://stellar.expert/explorer/testnet/tx/89fc332a889a25d0d0a1873117750ba251b617dd4445a5e935d1faa5f9c22215) |
-| USDC payout from the treasury to the merchant | [`0a038ee6…cdf614ea`](https://stellar.expert/explorer/testnet/tx/0a038ee61081166ca0f80ccac28bc432ed5b9a47f6a05d110bf50430cdf614ea) |
-| Partial payout (0.5 XLM) of an underpaid invoice, then the remaining 1.5 | [`de89431c…d1845bfa`](https://stellar.expert/explorer/testnet/tx/de89431c46f0c6611975d94e638e8bfcd76f6ae5613a079e400312d3d1845bfa), [`4dce26a7…aafe60682`](https://stellar.expert/explorer/testnet/tx/4dce26a7b235b3f0c04ca4764a668984d79a8515d6290af2fe9fd95aafe60682) |
-| USDC (Circle testnet) asset contract | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| Assets | XLM `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, USDC (Circle testnet) `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| Wasm upload / contract deploy | [`c4de13c0…8241e6b3`](https://stellar.expert/explorer/testnet/tx/c4de13c0f40de1bafaffa88d66a33231a41d4928c27d92d94296502c8241e6b3) / [`635f71af…f05dd591`](https://stellar.expert/explorer/testnet/tx/635f71af5d94c8a5a2b2ed98057eaa0315bac57ff6d921deb90d839ef05dd591) |
+| Invoice payment to a `W...` address → `PAID` | [`e2d6b571…31be4596`](https://stellar.expert/explorer/testnet/tx/e2d6b57125643833f8176d4e824e354494ba2e04a7a1eb955189a30a31be4596) |
+| Payout of that invoice to the merchant | [`6e2eb016…4f49f66f`](https://stellar.expert/explorer/testnet/tx/6e2eb01611886652689d03d87100434c82db56be9c141974e212f84d4f49f66f) |
+| Overpayment: 0.4 XLM excess refunded to the payer | [`64b57ba9…489163cf`](https://stellar.expert/explorer/testnet/tx/64b57ba9712fa677c908ed30c83c97301e95de1fa487c26f05895e76489163cf) |
+| Late payment to an expired invoice, refunded | [`17ba0dc0…f2f426cb`](https://stellar.expert/explorer/testnet/tx/17ba0dc01186bb1cffea78a9e98a1efeabe7c737af00c0575580cf67f2f426cb) |
+| USDC sent to an XLM invoice, refunded in USDC | [`94856195…9693df58`](https://stellar.expert/explorer/testnet/tx/94856195cf82b72545adf0237a74376af77f7e1673ea50fa736cbb879693df58) |
+| One payout to three parties: merchant 1.75, seller 0.2, platform 0.05 XLM | [`2530aefc…8fc92fa9`](https://stellar.expert/explorer/testnet/tx/2530aefc312be432a190619bc1647fa2d8584877f34b5bfdf24fd5758fc92fa9) |
+| Pay-per-request: an agent's 0.05 XLM payment that unlocked a 200 | [`28474837…325848dc`](https://stellar.expert/explorer/testnet/tx/284748379b9e01f4ec030859a787ab30e770a1a5c3d8083de4fcfd2b325848dc) |
 
 Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
 map carries `to_muxed_id`, which is the invoice.
+
+Earlier runs used a first version of the treasury without split payouts, at
+[`CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U`](https://stellar.expert/explorer/testnet/contract/CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U). The USDC invoice
+([`89fc332a…f9c22215`](https://stellar.expert/explorer/testnet/tx/89fc332a889a25d0d0a1873117750ba251b617dd4445a5e935d1faa5f9c22215)) and its USDC payout
+([`0a038ee6…cdf614ea`](https://stellar.expert/explorer/testnet/tx/0a038ee61081166ca0f80ccac28bc432ed5b9a47f6a05d110bf50430cdf614ea)) were made there. It has been emptied.
 
 ## How CAP-84 makes this work
 
@@ -117,7 +172,9 @@ from events. That is exactly what this service does.
    dashboard the row is `PAID` with a Stellar Expert link and a `DELIVERED` signed webhook.
 4. Click **Pay out** to sweep the funds from the treasury to the payout address.
 
-**Pay half** produces `UNDERPAID`; **Send extra** on a paid invoice produces `OVERPAID`.
+**Pay half** produces `UNDERPAID`; **Send extra** on a paid invoice produces `OVERPAID` and, a few seconds
+later, a "↩ refunded" link. Fill in **Split with address** to see a multi-party payout, and open
+**Pay-per-request demo** for the HTTP 402 flow.
 For USDC invoices run `npm run fund:usdc` once: it gives the demo payer testnet USDC by swapping test XLM.
 
 **CLI (no browser).**
@@ -157,10 +214,12 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 | --- | --- | --- | --- |
 | `POST` | `/api/merchants` | – | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) |
 | `GET` | `/api/merchants/me` | key | the merchant behind the key |
-| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount, webhookUrl? }` → invoice with `wAddress`, `checkoutPath` |
+| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount, webhookUrl?, expiresInMinutes?, splits? }` → invoice with `wAddress`, `checkoutPath` |
 | `GET` | `/api/invoices?limit=` | key | invoices with status, received / settled amounts, payments and payouts |
 | `GET` | `/api/invoices/:id` | key | one invoice |
 | `POST` | `/api/invoices/:id/settle` | key | pay out everything received and not yet settled → `{ amount, to, txHash }` |
+| `GET` | `/api/refunds?limit=` | key | refunds on your invoices, plus refunds of deposits that matched no invoice |
+| `GET` | `/api/paywall/premium` | – | pay-per-request demo: 402 with a one-time address, 200 once paid (`X-Payment-Invoice`) |
 | `GET` | `/api/deliveries?limit=` | key | webhook attempts, payloads, signatures |
 | `GET` | `/api/events?limit=` | key | payments to your invoices, plus transfers nobody could be credited for and why |
 | `GET` | `/pay/:id` | – | hosted checkout page |
@@ -187,7 +246,8 @@ X-Signature-256: sha256=<hex HMAC-SHA256(WEBHOOK_SECRET, raw body)>
 ```
 
 A payout sends `"type": "invoice.settled"` with the same `invoice` object and
-`"settlement": { "id", "to", "amount", "txHash", "ledger" }`.
+`"settlement": { "id", "to", "amount", "breakdown": [{ "to", "amount", "label" }], "txHash", "ledger" }`.
+A refund sends `"type": "invoice.refunded"` with `"refund": { "id", "reason", "to", "amount", "txHash", "eventId" }`.
 
 Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up to 3 attempts
 (backoff 1 s, 4 s; 5 s timeout each); every attempt is recorded in the `deliveries` table.
@@ -205,7 +265,8 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 
 ## Payout rules
 
-- A payout is `received − already paid out`, sent with the treasury's `withdraw(token, to, amount)`.
+- A payout is `received − overpayment refunds − already paid out`, sent with the treasury's
+  `payout(token, [(to, amount)...])` so every recipient is paid in one transaction or none is.
 - The amount is reserved in the database before the transaction is submitted, so simultaneous requests pay once.
 - A payout that definitely failed (rejected, or the destination cannot hold the asset) is marked `FAILED` and
   the amount becomes payable again. One whose outcome is unknown stays `PENDING` and is never re-sent automatically.
@@ -221,15 +282,17 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - All reconciliation comes from real `getEvents` responses. `pay-test` never touches the invoice; nothing on-chain is mocked.
 - Cursor persistence, dedup, status machine, HMAC signing, retry log.
 - USDC: invoices, payments and payouts were exercised with Circle's testnet USDC, not only XLM.
-- Payouts are real treasury contract calls; merchant isolation is enforced on every keyed endpoint.
+- Payouts and refunds are real treasury contract calls; merchant isolation is enforced on every keyed endpoint.
+- Refunds (overpayment, unknown id, wrong asset, expired), a three-party split payout and the 402 flow were
+  each run on testnet, with recipient balances checked to the stroop.
 
 **Testnet-demo-only**
 
 - **The treasury address is derived first and deployed on request.** `npm run setup` derives the `C...` id the
-  demo payer gets by deploying with salt `sha256("w-pay-treasury")`. Deposits and events work against that
+  demo payer gets by deploying with salt `sha256("w-pay-treasury-v2")`. Deposits and events work against that
   address with nothing deployed (SAC balances are keyed by address). `npm run treasury:deploy` then deploys
-  the minimal contract in `contracts/treasury` (admin, `balance`, admin-only `withdraw`) to exactly that
-  address, which makes the pooled funds spendable: `npm run treasury -- withdraw 1.5`. Confirmed on testnet
+  the minimal contract in `contracts/treasury` (admin, `balance`, admin-only `withdraw`, `payout` and
+  `upgrade`) to exactly that address, which makes the pooled funds spendable: `npm run treasury -- withdraw 1.5`. Confirmed on testnet
   on 2026-12-25 (deploy landed on the derived address; withdraw moved funds). The contract is a demo sweep
   wallet: single admin key, no TTL extension, no tests. In production, set `TREASURY_CONTRACT_ID` to a
   treasury / smart-wallet contract you control.
@@ -241,11 +304,17 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - Merchant signup is open and there is no rate limiting, key rotation or dashboard login beyond the API key
   kept in the browser. The server binds to `127.0.0.1` by default for that reason (`HOST=0.0.0.0` to expose).
   `webhookUrl` is not SSRF-filtered, and all merchants share one webhook signing secret.
+- A refund or payout whose outcome is unknown (timeout after submission) stays `PENDING` and is never re-sent
+  automatically; there is no operator screen to resolve it yet.
+- Refunds go to the address that sent the payment. A payer who paid from an exchange's shared account gets the
+  refund at the exchange, not in their own balance — the same caveat as any on-chain refund.
+- The pay-per-request endpoint is one hard-coded demo resource, not a general gateway, and its payments are
+  not settled automatically unless `AUTO_SETTLE=true`.
 - One treasury and one admin key serve every merchant. That is custodial: the operator holds the funds until
   payout. A production build would give each merchant its own treasury or a multi-sig admin.
 - No backfill beyond RPC retention: if the service is down longer than the RPC event window, deposits in the
   gap are skipped (and logged). A production build would backfill from an indexer or archive RPC.
-- No invoice expiry or refunds. No classic `M...` / memo matching — CAP-84 only.
+- No manual refunds, and partial payments made before an invoice expired are kept, not returned. No classic `M...` / memo matching — CAP-84 only.
 - Webhook retries are in-process; rows left `PENDING` by a crash are re-sent on next boot.
 - Verified with native XLM and testnet USDC only.
 
@@ -258,8 +327,9 @@ npm run demo:e2e    # real testnet round trip
 ```
 
 `npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
-the HTTP API (API-key auth, merchant isolation, asset codes, public checkout, QR), and the poller run against a
-local fake RPC: status transitions, accumulation, replay dedup, look-alike token contracts, unknown ids and
+the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, public checkout, QR, the 402
+flow), refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
+transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
 ## Configuration
@@ -273,15 +343,18 @@ and never overwrites existing values.
 src/server.ts    REST API, merchant auth, checkout + dashboard
 src/poller.ts    getEvents cursor loop + to_muxed_id matcher
 src/webhook.ts   HMAC-SHA256 dispatcher + delivery log
-src/settlement.ts  payouts from the treasury to merchants
+src/settlement.ts  payouts from the treasury to merchants, split maths
+src/refund.ts    automatic refunds back to the payer
 src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer
 src/db.ts        SQLite schema: merchants, invoices, events, deliveries, settlements, sync_state
 src/config.ts    env validation (zod) + JSON logger
 public/index.html  merchant dashboard (no build step)
 public/pay.html    hosted checkout page
+public/paywall.html  pay-per-request demo
 scripts/setup.ts   .env bootstrap (friendbot payer, treasury address)
 scripts/demo.ts    end-to-end CLI demo
 scripts/fund-usdc.ts  give the demo payer testnet USDC
+scripts/agent-402.ts  a paying client for the 402 endpoint
 scripts/treasury.ts  deploy / balance / withdraw for the treasury contract
 contracts/treasury  minimal Soroban treasury (build: stellar contract build)
 ```

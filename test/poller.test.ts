@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { loadConfig } from "../src/config";
 import { openDb } from "../src/db";
-import { computeStatus, createPoller, cursorLedger } from "../src/poller";
+import { computeStatus, createPoller, cursorLedger, refundFor } from "../src/poller";
 import { encodeWAddress } from "../src/stellar";
 import { createWebhookDispatcher, verifySignature } from "../src/webhook";
 
@@ -24,6 +24,25 @@ test("cursorLedger reads the ledger from the high 32 bits of the TOID", () => {
   assert.equal(cursorLedger("0027628863190204415-4294967295"), 6432845);
   assert.equal(cursorLedger("garbage"), undefined);
   assert.equal(cursorLedger(""), undefined);
+});
+
+test("refundFor returns the excess of an overpayment and everything for uncredited deposits", () => {
+  const base = { assetKnown: true, receivedBefore: 0n, expected: 100n, min: 5n };
+  assert.equal(refundFor({ ...base, match: "MATCHED", amount: 100n }), undefined);
+  assert.equal(refundFor({ ...base, match: "MATCHED", amount: 60n }), undefined);
+  assert.deepEqual(refundFor({ ...base, match: "MATCHED", amount: 150n }), { amount: 50n, reason: "OVERPAYMENT" });
+  assert.deepEqual(refundFor({ ...base, match: "MATCHED", amount: 30n, receivedBefore: 90n }), { amount: 20n, reason: "OVERPAYMENT" });
+  // Already over: only the new deposit is excess, earlier excess was handled by its own event.
+  assert.deepEqual(refundFor({ ...base, match: "MATCHED", amount: 10n, receivedBefore: 120n }), { amount: 10n, reason: "OVERPAYMENT" });
+  assert.deepEqual(refundFor({ ...base, match: "UNKNOWN_MUXED_ID", amount: 70n }), { amount: 70n, reason: "UNKNOWN_INVOICE" });
+  assert.deepEqual(refundFor({ ...base, match: "ASSET_MISMATCH", amount: 70n }), { amount: 70n, reason: "WRONG_ASSET" });
+  assert.deepEqual(refundFor({ ...base, match: "EXPIRED", amount: 70n }), { amount: 70n, reason: "EXPIRED" });
+  // Never refund in a token we do not know is real, a bare C... top-up, or dust below the minimum.
+  assert.equal(refundFor({ ...base, match: "UNKNOWN_MUXED_ID", amount: 70n, assetKnown: false }), undefined);
+  assert.equal(refundFor({ ...base, match: "ASSET_MISMATCH", amount: 70n, assetKnown: false }), undefined);
+  assert.equal(refundFor({ ...base, match: "NO_MUXED_ID", amount: 70n }), undefined);
+  assert.equal(refundFor({ ...base, match: "MATCHED", amount: 104n }), undefined);
+  assert.equal(refundFor({ ...base, match: "UNKNOWN_MUXED_ID", amount: 4n }), undefined);
 });
 
 /* ── poller against a fake RPC that serves the same page of events on every call ── */
@@ -64,7 +83,7 @@ const transferEvent = (opts: { contract?: string; to?: string; value: xdr.ScVal 
   };
 };
 
-const ids = { paid: 11n, under: 22n, over: 33n, split: 44n, wrongAsset: 55n, ghost: 999n };
+const ids = { paid: 11n, under: 22n, over: 33n, split: 44n, wrongAsset: 55n, late: 66n, ghost: 999n };
 const events = [
   transferEvent({ value: muxedData(100n, ids.paid) }),
   transferEvent({ value: muxedData(40n, ids.under) }),
@@ -75,10 +94,12 @@ const events = [
   transferEvent({ value: muxedData(100n, ids.ghost) }), // no such invoice
   transferEvent({ value: nativeToScVal(100n, { type: "i128" }) }), // bare C..., no muxed id
   transferEvent({ to: randomContract(), value: muxedData(100n, ids.paid) }), // someone else's treasury
+  transferEvent({ value: muxedData(100n, ids.late) }), // invoice expired before this ledger closed
 ];
 
 let getEventsCalls = 0;
 const statusChanges: string[] = [];
+const refundsQueued: number[] = [];
 const hooks: { valid: boolean; body: { invoice: { orderRef: string; status: string; previousStatus: string } } }[] = [];
 
 const rpcServer = http.createServer((req, res) => {
@@ -111,7 +132,7 @@ before(async () => {
   const addr = rpcServer.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
-  const mk = (ref: string, id: bigint, expected: bigint, webhook = false): void => {
+  const mk = (ref: string, id: bigint, expected: bigint, webhook = false, expiresAt: string | null = null): void => {
     db.insertInvoice({
       id: ref,
       order_ref: ref,
@@ -120,6 +141,7 @@ before(async () => {
       muxed_id: id.toString(),
       w_address: encodeWAddress(TREASURY, id),
       webhook_url: webhook ? `${base}/hook` : null,
+      expires_at: expiresAt,
     });
   };
   mk("paid", ids.paid, 100n, true);
@@ -128,10 +150,17 @@ before(async () => {
   mk("split", ids.split, 100n, true);
   mk("wrongAsset", ids.wrongAsset, 100n);
   mk("untouched", 77n, 100n);
+  mk("late", ids.late, 100n, false, "2020-01-01T00:00:00Z");
 
-  const config = loadConfig({ STELLAR_RPC_URL: base, TREASURY_CONTRACT_ID: TREASURY, WEBHOOK_SECRET: SECRET, POLL_INTERVAL_MS: "1000", DB_PATH: ":memory:" });
+  const config = loadConfig({
+    STELLAR_RPC_URL: base, TREASURY_CONTRACT_ID: TREASURY, WEBHOOK_SECRET: SECRET, POLL_INTERVAL_MS: "1000", DB_PATH: ":memory:",
+    DEMO_ASSET_CONTRACT_ID: ASSET, USDC_CONTRACT_ID: "", AUTO_REFUND: "true", REFUND_MIN: "0.0000001", TREASURY_ADMIN_SECRET: Keypair.random().secret(),
+  });
   const webhooks = createWebhookDispatcher(db, SECRET);
-  const poller = createPoller(db, config, webhooks, { onStatusChange: (id, status) => statusChanges.push(`${id}:${status}`) });
+  const poller = createPoller(db, config, webhooks, {
+    onStatusChange: (id, status) => statusChanges.push(`${id}:${status}`),
+    onRefundQueued: (id) => refundsQueued.push(id), // queued only: nothing is submitted in this test
+  });
   poller.start();
   // Let it poll at least twice: the second page is an exact replay of the first.
   for (let i = 0; i < 80 && getEventsCalls < 2; i++) await new Promise((r) => setTimeout(r, 100));
@@ -165,7 +194,7 @@ test("several payments to one invoice accumulate", () => {
 });
 
 test("replayed events are deduplicated by event id", () => {
-  assert.equal(db.listEvents(100).length, 8); // 9 served, 1 not addressed to this treasury
+  assert.equal(db.listEvents(100).length, 9); // 10 served, 1 not addressed to this treasury
   assert.deepEqual(invoice("paid"), { status: "PAID", received: "100" });
 });
 
@@ -180,6 +209,18 @@ test("unknown ids and bare C... transfers are stored but not credited", () => {
   assert.equal(all.filter((e) => e.match === "NO_MUXED_ID").length, 1);
   assert.ok(all.filter((e) => e.match !== "MATCHED").every((e) => e.invoice_id === null));
   assert.deepEqual(invoice("untouched"), { status: "PENDING", received: "0" });
+});
+
+test("a payment that closes after the invoice expired is not credited", () => {
+  assert.deepEqual(invoice("late"), { status: "PENDING", received: "0" });
+  assert.equal(db.listEvents(100).filter((e) => e.match === "EXPIRED").length, 1);
+});
+
+test("refunds are queued once per deposit, with the right amount and recipient", () => {
+  const rows = db.sql.prepare("SELECT reason, amount, to_address, invoice_id, asset_contract_id FROM refunds ORDER BY reason").all() as { reason: string; amount: string; to_address: string; invoice_id: string | null; asset_contract_id: string }[];
+  assert.deepEqual(rows.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}`), ["EXPIRED:100:late", "OVERPAYMENT:50:over", "UNKNOWN_INVOICE:100:null"]);
+  assert.ok(rows.every((r) => r.to_address === PAYER && r.asset_contract_id === ASSET));
+  assert.equal(refundsQueued.length, 3); // the replayed page queued nothing new
 });
 
 test("cursor is persisted after the page is applied", () => {
