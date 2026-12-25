@@ -6,9 +6,11 @@ import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { loadConfig, log, type Config } from "./config";
-import { openDb, type EventRow, type InvoiceRow } from "./db";
+import QRCode from "qrcode";
+import { openDb, type EventRow, type InvoiceRow, type MerchantRow, type SettlementRow } from "./db";
 import { createPoller } from "./poller";
-import { StellarError, decodeWAddress, encodeWAddress, fromStroops, submitSacTransfer, toStroops } from "./stellar";
+import { SettlementError, createSettler, settledStroops } from "./settlement";
+import { StellarError, decodeWAddress, encodeWAddress, fromStroops, isValidPayoutAddress, submitSacTransfer, toStroops } from "./stellar";
 import { createWebhookDispatcher, verifySignature } from "./webhook";
 
 const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
@@ -37,9 +39,16 @@ const amountSchema = z
     return z.NEVER;
   });
 
+const createMerchantSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  payoutAddress: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address"),
+});
+
 const createInvoiceSchema = z.object({
   orderRef: z.string().trim().min(1).max(120),
-  assetContractId: z.string().refine((v) => StrKey.isValidContract(v), "must be a valid C... contract strkey"),
+  // Either a known asset code ("XLM", "USDC") or any Stellar Asset Contract id.
+  asset: z.string().trim().min(1).max(12).optional(),
+  assetContractId: z.string().refine((v) => StrKey.isValidContract(v), "must be a valid C... contract strkey").optional(),
   expectedAmount: amountSchema,
   webhookUrl: z
     .url({ protocol: /^https?$/ })
@@ -60,34 +69,95 @@ const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
   return r.data;
 };
 
-const toInvoiceDto = (row: InvoiceRow, events: EventRow[]) => ({
-  id: row.id,
-  orderRef: row.order_ref,
-  status: row.status,
-  assetContractId: row.asset_contract_id,
-  expectedAmount: fromStroops(row.expected_amount),
-  receivedAmount: fromStroops(row.received_amount),
-  muxedId: row.muxed_id, // uint64 as a decimal string (exceeds JS safe integers)
-  wAddress: row.w_address,
-  webhookUrl: row.webhook_url,
-  payments: events.map((e) => ({
-    eventId: e.id,
-    txHash: e.tx_hash,
-    ledger: e.ledger,
-    from: e.from_address,
-    amount: fromStroops(e.amount),
-    explorerUrl: `${EXPLORER_TX}${e.tx_hash}`,
-  })),
-  txHashes: [...new Set(events.map((e) => e.tx_hash))],
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-});
+const hashKey = (apiKey: string): string => crypto.createHash("sha256").update(apiKey).digest("hex");
 
 export const createApp = (config: Config) => {
   const db = openDb(config.DB_PATH);
   const webhooks = createWebhookDispatcher(db, config.WEBHOOK_SECRET);
-  const poller = createPoller(db, config, webhooks);
+  const settler = createSettler(db, config, webhooks);
+  const poller = createPoller(db, config, webhooks, {
+    onStatusChange: (invoiceId, status) => {
+      if (config.AUTO_SETTLE && settler.enabled && (status === "PAID" || status === "OVERPAID")) settler.settleInBackground(invoiceId);
+    },
+  });
   const payerPublicKey = config.DEMO_PAYER_SECRET ? Keypair.fromSecret(config.DEMO_PAYER_SECRET).publicKey() : null;
+
+  const assets = [
+    { code: "XLM", contractId: config.DEMO_ASSET_CONTRACT_ID },
+    ...(config.USDC_CONTRACT_ID ? [{ code: "USDC", contractId: config.USDC_CONTRACT_ID }] : []),
+  ];
+  const assetCode = (contractId: string): string => assets.find((a) => a.contractId === contractId)?.code ?? `${contractId.slice(0, 4)}…${contractId.slice(-4)}`;
+
+  const toInvoiceDto = (row: InvoiceRow, events: EventRow[], settlements: SettlementRow[]) => ({
+    id: row.id,
+    orderRef: row.order_ref,
+    status: row.status,
+    asset: assetCode(row.asset_contract_id),
+    assetContractId: row.asset_contract_id,
+    expectedAmount: fromStroops(row.expected_amount),
+    receivedAmount: fromStroops(row.received_amount),
+    settledAmount: fromStroops(settledStroops(settlements.filter((s) => s.status === "SENT"))),
+    unsettledAmount: fromStroops(BigInt(row.received_amount) - settledStroops(settlements)),
+    muxedId: row.muxed_id, // uint64 as a decimal string (exceeds JS safe integers)
+    wAddress: row.w_address,
+    checkoutPath: `/pay/${row.id}`,
+    webhookUrl: row.webhook_url,
+    payments: events.map((e) => ({
+      eventId: e.id,
+      txHash: e.tx_hash,
+      ledger: e.ledger,
+      from: e.from_address,
+      amount: fromStroops(e.amount),
+      explorerUrl: `${EXPLORER_TX}${e.tx_hash}`,
+    })),
+    settlements: settlements.map((s) => ({
+      id: s.id,
+      status: s.status,
+      amount: fromStroops(s.amount),
+      to: s.to_address,
+      txHash: s.tx_hash,
+      error: s.error,
+      explorerUrl: s.tx_hash ? `${EXPLORER_TX}${s.tx_hash}` : null,
+      createdAt: s.created_at,
+    })),
+    txHashes: [...new Set(events.map((e) => e.tx_hash))],
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+
+  const invoiceDtos = (rows: InvoiceRow[]) => {
+    const ids = rows.map((r) => r.id);
+    const group = <T extends { invoice_id: string | null }>(items: T[]): Map<string, T[]> => {
+      const m = new Map<string, T[]>();
+      for (const it of items) if (it.invoice_id) m.set(it.invoice_id, [...(m.get(it.invoice_id) ?? []), it]);
+      return m;
+    };
+    const ev = group(db.eventsForInvoices(ids));
+    const st = group(db.settlementsForInvoices(ids));
+    return rows.map((r) => toInvoiceDto(r, ev.get(r.id) ?? [], st.get(r.id) ?? []));
+  };
+  const invoiceDto = (row: InvoiceRow) => {
+    const [dto] = invoiceDtos([row]);
+    if (!dto) throw new ApiError(500, "INTERNAL_ERROR", "invoice could not be rendered");
+    return dto;
+  };
+
+  const toMerchantDto = (m: MerchantRow) => ({ id: m.id, name: m.name, payoutAddress: m.payout_address, createdAt: m.created_at });
+
+  /** Merchant behind `Authorization: Bearer <api key>` (or `X-API-Key`). */
+  const auth = (req: Request): MerchantRow => {
+    const header = req.header("authorization");
+    const key = header?.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : req.header("x-api-key");
+    const merchant = key ? db.getMerchantByKeyHash(hashKey(key)) : undefined;
+    if (!merchant) throw new ApiError(401, "UNAUTHORIZED", "missing or invalid API key (send `Authorization: Bearer <key>`)");
+    return merchant;
+  };
+  const ownInvoice = (merchant: MerchantRow, id: string | undefined): InvoiceRow => {
+    const invoice = id ? db.getInvoice(id) : undefined;
+    // Same answer for "does not exist" and "belongs to someone else".
+    if (!invoice || invoice.merchant_id !== merchant.id) throw new ApiError(404, "INVOICE_NOT_FOUND", "invoice not found");
+    return invoice;
+  };
 
   const app = express();
   app.disable("x-powered-by");
@@ -109,14 +179,45 @@ export const createApp = (config: Config) => {
       rpcUrl: config.STELLAR_RPC_URL,
       treasuryContractId: config.TREASURY_CONTRACT_ID,
       demoAssetContractId: config.DEMO_ASSET_CONTRACT_ID,
+      assets,
       demoPayer: payerPublicKey,
+      settlementEnabled: settler.enabled,
+      autoSettle: config.AUTO_SETTLE && settler.enabled,
       explorerTxBase: EXPLORER_TX,
       poller: poller.status(),
     });
   });
 
+  /* ── merchants ── */
+
+  // Open signup: fine for a testnet demo, gate it in production. The API key is returned once.
+  app.post("/api/merchants", (req, res) => {
+    const body = parse(createMerchantSchema, req.body);
+    const id = crypto.randomUUID();
+    const apiKey = `wpay_${crypto.randomBytes(24).toString("base64url")}`;
+    db.insertMerchant({ id, name: body.name, api_key_hash: hashKey(apiKey), payout_address: body.payoutAddress });
+    const row = db.getMerchant(id);
+    if (!row) throw new ApiError(500, "INTERNAL_ERROR", "merchant could not be created");
+    log("info", "merchant created", { merchantId: id, name: row.name });
+    res.status(201).json({ ...toMerchantDto(row), apiKey });
+  });
+
+  app.get("/api/merchants/me", (req, res) => {
+    res.json(toMerchantDto(auth(req)));
+  });
+
+  /* ── invoices (merchant API key required) ── */
+
   app.post("/api/invoices", (req, res) => {
+    const merchant = auth(req);
     const body = parse(createInvoiceSchema, req.body);
+    const byCode = body.asset ? assets.find((a) => a.code === body.asset?.toUpperCase())?.contractId : undefined;
+    if (body.asset && !byCode) {
+      throw new ApiError(400, "UNKNOWN_ASSET", `unknown asset code "${body.asset}" (known: ${assets.map((a) => a.code).join(", ")}); or pass assetContractId`);
+    }
+    const assetContractId = body.assetContractId ?? byCode;
+    if (!assetContractId) throw new ApiError(400, "VALIDATION_ERROR", "pass `asset` (code) or `assetContractId`");
+
     const id = crypto.randomUUID();
     // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -125,8 +226,9 @@ export const createApp = (config: Config) => {
       try {
         db.insertInvoice({
           id,
+          merchant_id: merchant.id,
           order_ref: body.orderRef,
-          asset_contract_id: body.assetContractId,
+          asset_contract_id: assetContractId,
           expected_amount: body.expectedAmount.toString(),
           muxed_id: muxedId.toString(),
           w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
@@ -138,21 +240,71 @@ export const createApp = (config: Config) => {
       }
       const row = db.getInvoice(id);
       if (!row) break;
-      log("info", "invoice created", { invoiceId: id, orderRef: row.order_ref, muxedId: row.muxed_id, wAddress: row.w_address });
-      res.status(201).json(toInvoiceDto(row, []));
+      log("info", "invoice created", { invoiceId: id, merchantId: merchant.id, orderRef: row.order_ref, muxedId: row.muxed_id, wAddress: row.w_address });
+      res.status(201).json(invoiceDto(row));
       return;
     }
     throw new ApiError(500, "MUXED_ID_ALLOCATION_FAILED", "could not allocate a unique muxed id");
   });
 
   app.get("/api/invoices", (req, res) => {
-    const rows = db.listInvoices(parse(limitSchema, req.query.limit));
-    const byInvoice = new Map<string, EventRow[]>();
-    for (const e of db.eventsForInvoices(rows.map((r) => r.id))) {
-      if (!e.invoice_id) continue;
-      byInvoice.set(e.invoice_id, [...(byInvoice.get(e.invoice_id) ?? []), e]);
+    const merchant = auth(req);
+    res.json({ invoices: invoiceDtos(db.listInvoices(merchant.id, parse(limitSchema, req.query.limit))) });
+  });
+
+  app.get("/api/invoices/:id", (req, res) => {
+    res.json(invoiceDto(ownInvoice(auth(req), req.params.id)));
+  });
+
+  // Pay out everything received and not yet settled, from the treasury to the merchant.
+  app.post("/api/invoices/:id/settle", async (req, res) => {
+    const invoice = ownInvoice(auth(req), req.params.id);
+    try {
+      const s = await settler.settle(invoice.id);
+      res.json({ id: s.id, status: s.status, amount: fromStroops(s.amount), to: s.to_address, txHash: s.tx_hash, explorerUrl: s.tx_hash ? `${EXPLORER_TX}${s.tx_hash}` : null });
+    } catch (err) {
+      if (err instanceof SettlementError) {
+        const status = err.code === "NOTHING_TO_SETTLE" ? 409 : err.code === "TREASURY_ADMIN_NOT_CONFIGURED" ? 503 : 502;
+        throw new ApiError(status, err.code, err.message, err.details);
+      }
+      throw err;
     }
-    res.json({ invoices: rows.map((r) => toInvoiceDto(r, byInvoice.get(r.id) ?? [])) });
+  });
+
+  /* ── public checkout (the invoice id is an unguessable UUID; no merchant data beyond the name) ── */
+
+  const publicInvoice = (id: string | undefined): InvoiceRow => {
+    const invoice = id ? db.getInvoice(id) : undefined;
+    if (!invoice) throw new ApiError(404, "INVOICE_NOT_FOUND", "invoice not found");
+    return invoice;
+  };
+
+  app.get("/api/public/invoices/:id", (req, res) => {
+    const invoice = publicInvoice(req.params.id);
+    const dto = invoiceDto(invoice);
+    const merchant = invoice.merchant_id ? db.getMerchant(invoice.merchant_id) : undefined;
+    const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
+    res.json({
+      id: dto.id,
+      merchantName: merchant?.name ?? null,
+      orderRef: dto.orderRef,
+      status: dto.status,
+      asset: dto.asset,
+      assetContractId: dto.assetContractId,
+      expectedAmount: dto.expectedAmount,
+      receivedAmount: dto.receivedAmount,
+      remainingAmount: fromStroops(remaining > 0n ? remaining : 0n),
+      wAddress: dto.wAddress,
+      payments: dto.payments,
+      testPayAvailable: payerPublicKey !== null,
+      explorerTxBase: EXPLORER_TX,
+    });
+  });
+
+  app.get("/api/public/invoices/:id/qr.svg", async (req, res) => {
+    const invoice = publicInvoice(req.params.id);
+    const svg = await QRCode.toString(invoice.w_address, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
+    res.type("image/svg+xml").set("cache-control", "public, max-age=86400").send(svg);
   });
 
   app.get("/api/decode/:wAddress", (req, res) => {
@@ -171,13 +323,13 @@ export const createApp = (config: Config) => {
     }
   });
 
+  // Demo-only and unauthenticated on purpose: lets a judge pay from the checkout page with the testnet demo key.
   app.post("/api/invoices/:id/pay-test", async (req, res) => {
     if (!config.DEMO_PAYER_SECRET) {
       throw new ApiError(503, "DEMO_PAYER_NOT_CONFIGURED", "set DEMO_PAYER_SECRET (testnet only) or run `npm run setup`");
     }
     const body = parse(payTestSchema, req.body ?? {});
-    const invoice = db.getInvoice(req.params.id);
-    if (!invoice) throw new ApiError(404, "INVOICE_NOT_FOUND", "invoice not found");
+    const invoice = publicInvoice(req.params.id);
 
     const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
     const stroops = body.amount ?? remaining;
@@ -202,7 +354,7 @@ export const createApp = (config: Config) => {
   });
 
   app.get("/api/deliveries", (req, res) => {
-    const rows = db.listDeliveries(parse(limitSchema, req.query.limit));
+    const rows = db.listDeliveriesForMerchant(auth(req).id, parse(limitSchema, req.query.limit));
     res.json({
       deliveries: rows.map((d) => ({
         id: d.id,
@@ -220,9 +372,9 @@ export const createApp = (config: Config) => {
     });
   });
 
-  // Every transfer the poller saw, including ones it refused to match (and why).
+  // Payments to this merchant's invoices, plus transfers the poller refused to credit to anyone (and why).
   app.get("/api/events", (req, res) => {
-    const rows = db.listEvents(parse(limitSchema, req.query.limit));
+    const rows = db.listEventsForMerchant(auth(req).id, parse(limitSchema, req.query.limit));
     res.json({
       events: rows.map((e) => ({
         id: e.id,
@@ -231,6 +383,7 @@ export const createApp = (config: Config) => {
         txHash: e.tx_hash,
         ledger: e.ledger,
         ledgerClosedAt: e.ledger_closed_at,
+        asset: assetCode(e.asset_contract_id),
         assetContractId: e.asset_contract_id,
         from: e.from_address,
         amount: fromStroops(e.amount),
@@ -242,7 +395,12 @@ export const createApp = (config: Config) => {
   app.use("/api", (_req, _res) => {
     throw new ApiError(404, "NOT_FOUND", "unknown API route");
   });
-  app.use(express.static(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public")));
+  const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
+  // Hosted checkout page: one shareable link per invoice.
+  app.get("/pay/:id", (_req, res) => {
+    res.sendFile(path.join(publicDir, "pay.html"));
+  });
+  app.use(express.static(publicDir));
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ApiError) {
@@ -263,6 +421,7 @@ export const createApp = (config: Config) => {
     db,
     poller,
     webhooks,
+    settler,
     start: (): Promise<number> =>
       new Promise((resolve, reject) => {
         const s = app.listen(config.PORT, config.HOST, () => {

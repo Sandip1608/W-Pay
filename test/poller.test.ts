@@ -78,6 +78,7 @@ const events = [
 ];
 
 let getEventsCalls = 0;
+const statusChanges: string[] = [];
 const hooks: { valid: boolean; body: { invoice: { orderRef: string; status: string; previousStatus: string } } }[] = [];
 
 const rpcServer = http.createServer((req, res) => {
@@ -130,7 +131,7 @@ before(async () => {
 
   const config = loadConfig({ STELLAR_RPC_URL: base, TREASURY_CONTRACT_ID: TREASURY, WEBHOOK_SECRET: SECRET, POLL_INTERVAL_MS: "1000", DB_PATH: ":memory:" });
   const webhooks = createWebhookDispatcher(db, SECRET);
-  const poller = createPoller(db, config, webhooks);
+  const poller = createPoller(db, config, webhooks, { onStatusChange: (id, status) => statusChanges.push(`${id}:${status}`) });
   poller.start();
   // Let it poll at least twice: the second page is an exact replay of the first.
   for (let i = 0; i < 80 && getEventsCalls < 2; i++) await new Promise((r) => setTimeout(r, 100));
@@ -183,6 +184,10 @@ test("unknown ids and bare C... transfers are stored but not credited", () => {
 
 test("cursor is persisted after the page is applied", () => {
   assert.equal(cursorLedger(db.getState("events_cursor") ?? ""), LEDGER);
+});
+
+test("status-change hook fires once per change, after commit", () => {
+  assert.deepEqual([...statusChanges].sort(), ["over:OVERPAID", "paid:PAID", "split:PAID", "split:UNDERPAID", "under:UNDERPAID"]);
 });
 
 test("one signed webhook per status change, none on replay", () => {

@@ -14,6 +14,23 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v ? v : undefined))
     .refine((v) => v === undefined || StrKey.isValidEd25519SecretSeed(v), "must be a valid S... secret seed"),
+  // Testnet USDC (Circle test issuer) Stellar Asset Contract. Set to "" to hide USDC.
+  USDC_CONTRACT_ID: z
+    .string()
+    .default("CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || StrKey.isValidContract(v), "must be a valid C... contract strkey"),
+  // Key that is the treasury contract's admin. Defaults to DEMO_PAYER_SECRET (the demo deploys with it).
+  TREASURY_ADMIN_SECRET: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || StrKey.isValidEd25519SecretSeed(v), "must be a valid S... secret seed"),
+  // Pay the merchant out of the treasury as soon as an invoice becomes PAID or OVERPAID.
+  AUTO_SETTLE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

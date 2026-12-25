@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay invoice — W-Pay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7;
+    --ok: #0f7a4d; --ok-bg: #dff3e8; --warn: #8a5a00; --warn-bg: #fbecc8;
+    --over: #6a2fb8; --over-bg: #ece2fa; --idle: #55585f; --idle-bg: #e9e8e3; --bad: #a32222;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37;
+      --accent: #8f86ff; --accent-ink: #111216; --field: #14151a;
+      --ok: #6fdca8; --ok-bg: #143526; --warn: #f0c060; --warn-bg: #3a2c0c;
+      --over: #c9a6ff; --over-bg: #2c1f45; --idle: #b3b5bd; --idle-bg: #2a2c34; --bad: #ff9a94;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 32px 16px 56px; display: grid; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; display: grid; gap: 16px; }
+  .brand { font-size: 13px; color: var(--muted); text-align: center; }
+  .brand b { color: var(--accent); }
+  .merchant { font-size: 13px; color: var(--muted); }
+  .order { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+  .amount { font-size: 38px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .amount small { font-size: 18px; font-weight: 600; color: var(--muted); margin-left: 6px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .badge { display: inline-block; padding: 3px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; }
+  .PENDING { color: var(--idle); background: var(--idle-bg); }
+  .UNDERPAID { color: var(--warn); background: var(--warn-bg); }
+  .PAID { color: var(--ok); background: var(--ok-bg); }
+  .OVERPAID { color: var(--over); background: var(--over-bg); }
+  .qr { justify-self: center; width: 220px; height: 220px; background: #fff; border-radius: 10px; padding: 8px; border: 1px solid var(--line); }
+  .qr img { width: 100%; height: 100%; display: block; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+  .addr { font: 12.5px/1.5 var(--mono); overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); padding: 9px 14px; cursor: pointer; flex: 1 1 auto; }
+  button.ghost { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .note { font-size: 12.5px; color: var(--muted); }
+  .msg { font-size: 13px; min-height: 20px; overflow-wrap: anywhere; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
+  .progress { height: 6px; border-radius: 99px; background: var(--idle-bg); overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.4s; }
+  .done { text-align: center; padding: 6px 0; }
+  .done .tick { font-size: 44px; line-height: 1; color: var(--ok); }
+  .pays { display: grid; gap: 4px; font-size: 13px; }
+  .pays div { display: flex; justify-content: space-between; gap: 10px; }
+  a { color: var(--accent); }
+  .mono { font-family: var(--mono); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><b>W</b>-Pay · Stellar testnet</div>
+  <div class="card" id="card"><div class="note">Loading invoice…</div></div>
+</main>
+<script>
+const id = location.pathname.split("/").filter(Boolean).pop();
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+};
+const short = (s, head = 8, tail = 8) => (s.length > head + tail + 1 ? `${s.slice(0, head)}…${s.slice(-tail)}` : s);
+const api = async (url, opts) => {
+  const res = await fetch(url, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || `HTTP ${res.status}`);
+  return body;
+};
+
+let paying = false;
+let message = { text: "", kind: "" };
+let last = "";
+
+const payTest = async () => {
+  paying = true;
+  message = { text: "Submitting a real testnet transfer…", kind: "" };
+  last = ""; refresh();
+  try {
+    const tx = await api(`/api/invoices/${id}/pay-test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    message = { text: `Sent ${tx.amount}. Waiting for the network event…`, kind: "ok" };
+  } catch (err) {
+    message = { text: `Payment failed: ${err.message}`, kind: "err" };
+  } finally {
+    paying = false; last = ""; refresh();
+  }
+};
+
+const render = (inv) => {
+  const card = document.getElementById("card");
+  document.title = `${inv.expectedAmount} ${inv.asset} — ${inv.orderRef} — W-Pay`;
+  const settled = inv.status === "PAID" || inv.status === "OVERPAID";
+  const pct = Math.min(100, (Number(inv.receivedAmount) / Number(inv.expectedAmount)) * 100);
+
+  const copy = el("button", { className: "ghost", type: "button", textContent: "Copy address" });
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(inv.wAddress); copy.textContent = "Copied"; }
+    catch { window.prompt("Copy address", inv.wAddress); }
+    setTimeout(() => { copy.textContent = "Copy address"; }, 1200);
+  });
+  const buttons = el("div", { className: "row" }, copy);
+  if (inv.testPayAvailable && !settled) {
+    const b = el("button", { type: "button", disabled: paying, textContent: paying ? "Paying…" : `Pay ${inv.remainingAmount} ${inv.asset} (test wallet)` });
+    b.addEventListener("click", payTest);
+    buttons.append(b);
+  }
+
+  const payments = inv.payments.length
+    ? el("div", {}, el("div", { className: "label", textContent: "Payments received" }),
+        el("div", { className: "pays" }, ...inv.payments.map((p) => el("div", {},
+          el("a", { className: "mono", href: p.explorerUrl, target: "_blank", rel: "noopener", textContent: `${short(p.txHash, 6, 6)} ↗` }),
+          el("span", { textContent: `${p.amount} ${inv.asset}` })))))
+    : null;
+
+  card.replaceChildren(...[
+    el("div", { className: "top" },
+      el("div", {},
+        inv.merchantName ? el("div", { className: "merchant", textContent: inv.merchantName }) : null,
+        el("div", { className: "order", textContent: inv.orderRef })),
+      el("span", { className: `badge ${inv.status}`, textContent: inv.status })),
+    el("div", { className: "amount" }, inv.expectedAmount, el("small", { textContent: inv.asset })),
+    settled
+      ? el("div", { className: "done" }, el("div", { className: "tick", textContent: "✓" }),
+          el("div", { textContent: inv.status === "OVERPAID" ? `Paid — ${inv.receivedAmount} ${inv.asset} received (more than requested)` : "Payment received. You can close this page." }))
+      : el("div", { className: "qr" }, el("img", { src: `/api/public/invoices/${id}/qr.svg`, alt: "QR code of the payment address" })),
+    el("div", {},
+      el("div", { className: "label", textContent: `Received ${inv.receivedAmount} of ${inv.expectedAmount} ${inv.asset}` }),
+      el("div", { className: "progress" }, el("i", { style: `width:${pct}%` }))),
+    settled ? null : el("div", {},
+      el("div", { className: "label", textContent: `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
+      el("div", { className: "addr", textContent: inv.wAddress })),
+    settled ? null : buttons,
+    el("div", { className: `msg ${message.kind}`, role: "status", textContent: message.text }),
+    payments,
+    settled ? null : el("div", { className: "note", textContent: "No memo needed: this address is unique to this invoice. Use a wallet that supports Stellar muxed contract (W…) addresses. This page updates by itself once the payment is seen on the network." }),
+  ].filter(Boolean));
+};
+
+const refresh = async () => {
+  try {
+    const inv = await api(`/api/public/invoices/${id}`);
+    const key = JSON.stringify([inv, paying, message]);
+    if (key !== last) { last = key; render(inv); }
+  } catch (err) {
+    document.getElementById("card").replaceChildren(el("div", { className: "msg err", textContent: `Could not load this invoice: ${err.message}` }));
+  }
+};
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>

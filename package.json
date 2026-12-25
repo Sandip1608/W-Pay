@@ -10,16 +10,21 @@
     "setup": "tsx scripts/setup.ts",
     "demo:e2e": "tsx scripts/setup.ts && tsx scripts/demo.ts",
     "treasury": "tsx scripts/treasury.ts",
+    "fund:usdc": "tsx scripts/fund-usdc.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@stellar/stellar-sdk": "^17.5.0",
+    "@types/qrcode": "^1.5.6",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "qrcode": "^1.5.4",
     "tsx": "^4.23.16",
     "zod": "^4.6.7"
   },

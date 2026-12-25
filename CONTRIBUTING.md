@@ -12,6 +12,7 @@ npm run start       # same, without the setup step
 npm run setup       # only write .env (friendbot payer + derived treasury address)
 npm run treasury:deploy   # deploy contracts/treasury to TREASURY_CONTRACT_ID (idempotent; build wasm first)
 npm run treasury -- balance | withdraw <amount> [to]
+npm run fund:usdc   # swap test XLM for testnet USDC on the demo payer
 ```
 
 `PORT`, `HOST`, `DB_PATH`, `POLL_INTERVAL_MS` are env-overridable. State lives in `data/w-pay.db`; delete the
@@ -44,17 +45,22 @@ Manual checks worth repeating after touching the poller:
 1. `W...` is only ever the `to` argument of a token `transfer`. Never a tx/op source, auth signer, `from`,
    storage key, or balance-query address.
 2. Validate `W...` with `StrKey.isValidMuxedContract`; never branch on the first character.
-3. Invoices change **only** from on-chain events seen by the poller. `pay-test` must not write invoice state.
+3. Invoice status and received amount change **only** from on-chain events seen by the poller. `pay-test` and
+   settlement must not write them.
    Never mock or synthesize events.
 4. An event credits an invoice only if `event.contractId === invoice.asset_contract_id`.
 5. `events.id` (RPC event id) stays the primary key; event insert + invoice update + delivery enqueue stay in
    one SQLite transaction; the cursor is saved after the page is applied.
 6. `uint64` ids and `i128` amounts are `bigint` in code and decimal `TEXT` in SQLite / JSON. Never `number`.
 7. Webhook signature is computed over the exact stored payload string that is sent as the body.
+8. Every keyed endpoint resolves the merchant from the API key and filters by it; another merchant's invoice
+   answers 404, same as a missing one. Only the SHA-256 of an API key is stored.
+9. A payout amount is reserved (settlement row inserted) in the same synchronous step that computes it, before
+   any `await`. Only definite failures release it.
 
 ## Out of scope (do not add)
 
-More Soroban contracts beyond the minimal `contracts/treasury` sweep wallet, auth/API keys/multi-tenancy, `M...` or memo matching, mainnet custody or key vaults,
+More Soroban contracts beyond the minimal `contracts/treasury` sweep wallet, `M...` or memo matching, mainnet custody or key vaults,
 Postgres/Redis/Docker, frontend frameworks.
 
 ## Conventions

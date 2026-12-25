@@ -7,6 +7,7 @@
  *   3. POST /api/invoices/:id/pay-test -> real SAC transfer(from G..., to W..., amount)
  *   4. wait for the poller to flip PENDING -> PAID via to_muxed_id
  *   5. verify the HMAC-signed webhook arrived
+ *   6. settle: treasury.withdraw pays the merchant, invoice.settled webhook
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -50,10 +51,11 @@ const server = createApp(config);
 const port = await server.start();
 const api = `http://127.0.0.1:${port}/api`;
 
+let apiKey = "";
 const call = async <T>(method: string, url: string, body?: unknown): Promise<T> => {
   const res = await fetch(`${api}${url}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = (await res.json()) as T;
@@ -61,7 +63,7 @@ const call = async <T>(method: string, url: string, body?: unknown): Promise<T> 
   return json;
 };
 
-interface Invoice { id: string; status: string; wAddress: string; muxedId: string; expectedAmount: string; receivedAmount: string; txHashes: string[] }
+interface Invoice { id: string; status: string; wAddress: string; muxedId: string; expectedAmount: string; receivedAmount: string; settledAmount: string; checkoutPath: string; txHashes: string[] }
 
 let exitCode = 0;
 try {
@@ -70,10 +72,14 @@ try {
   for (let i = 0; i < 40 && server.poller.status().cursor === null; i++) await new Promise((r) => setTimeout(r, 250));
   if (server.poller.status().cursor === null) fail(`poller could not reach RPC: ${server.poller.status().lastError}`);
 
+  const payout = (await call<{ demoPayer: string }>("GET", "/config")).demoPayer;
+  const merchant = await call<{ id: string; apiKey: string }>("POST", "/merchants", { name: "Demo Store", payoutAddress: payout });
+  apiKey = merchant.apiKey;
+
   step("1. create invoice");
   const invoice = await call<Invoice>("POST", "/invoices", {
     orderRef: `DEMO-${Date.now()}`,
-    assetContractId: config.DEMO_ASSET_CONTRACT_ID,
+    asset: "XLM",
     expectedAmount: "1.5",
     webhookUrl: hookUrl,
   });
@@ -108,7 +114,16 @@ try {
   if (!got?.signatureValid) fail("webhook X-Signature-256 did not verify");
   console.log(`   ${got?.body.type} -> ${got?.body.invoice.status}, X-Signature-256 valid ✓`);
 
-  console.log(`\n✓ reconciled. tx hash: ${pay.txHash}`);
+  step("6. settle: pay the merchant out of the treasury");
+  const settled = await call<{ amount: string; to: string; txHash: string; explorerUrl: string }>("POST", `/invoices/${invoice.id}/settle`, {});
+  console.log(`   paid out  ${settled.amount} -> ${settled.to}\n   tx hash   ${settled.txHash}`);
+  const after = await call<Invoice>("GET", `/invoices/${invoice.id}`);
+  if (after.settledAmount !== after.receivedAmount) fail(`settled ${after.settledAmount} != received ${after.receivedAmount}`);
+  for (let i = 0; i < 20 && !received.some((r) => r.body.type === "invoice.settled"); i++) await new Promise((r) => setTimeout(r, 250));
+  if (!received.some((r) => r.body.type === "invoice.settled" && r.signatureValid)) fail("no signed invoice.settled webhook received");
+  console.log("   invoice.settled webhook, X-Signature-256 valid ✓");
+
+  console.log(`\n✓ reconciled and settled. payment tx: ${pay.txHash}  payout tx: ${settled.txHash}`);
 } catch (err) {
   console.error(err);
   exitCode = 1;

@@ -92,65 +92,40 @@ export const deriveContractId = (deployer: string, salt: Uint8Array, networkPass
   return StrKey.encodeContract(hash(preimage.toXdr()));
 };
 
-/* ───────────────────────── testnet payer ───────────────────────── */
+/* ───────────────────────── transaction submission ───────────────────────── */
 
-export interface TransferParams {
+export interface NetworkParams {
   rpcUrl: string;
   networkPassphrase: string;
-  payerSecret: string;
-  assetContractId: string;
-  /** CAP-84 destination. Only ever passed as the `to` MuxedAddress argument. */
-  toWAddress: string;
-  stroops: bigint;
 }
 
-export interface TransferResult {
+export interface TxResult {
   txHash: string;
   ledger: number;
   from: string;
 }
 
-// One payer key = one sequence number: serialize submissions so concurrent clicks cannot collide.
-let payerQueue: Promise<unknown> = Promise.resolve();
+// One key = one sequence number: serialize submissions per signer so concurrent requests cannot collide.
+const signerQueues = new Map<string, Promise<unknown>>();
 
-/**
- * Submits SAC `transfer(from: Address, to: MuxedAddress, amount: i128)`.
- *
- * CAP-84 rules enforced here:
- *  - the W... address appears ONLY as the `to` argument;
- *  - the tx source, the `from` argument and the auth signer are all the payer's plain G... account.
- */
-export const submitSacTransfer = (p: TransferParams): Promise<TransferResult> => {
-  const run = async (): Promise<TransferResult> => {
-    if (!isValidWAddress(p.toWAddress)) {
-      throw new StellarError("INVALID_W_ADDRESS", "destination must be a valid W... muxed contract address");
-    }
-    if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "transfer amount must be positive");
+/** Simulate, sign and submit a single contract invocation, then wait for it to be included. */
+const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Operation, what: string): Promise<TxResult> => {
+  const signer = Keypair.fromSecret(secret);
+  const from = signer.publicKey(); // G... — never a muxed address
 
-    const payer = Keypair.fromSecret(p.payerSecret);
-    const from = payer.publicKey(); // G... — never a muxed address
-    const server = new rpc.Server(p.rpcUrl, { timeout: 20_000 });
-
+  const run = async (): Promise<TxResult> => {
+    const server = new rpc.Server(net.rpcUrl, { timeout: 20_000, allowHttp: net.rpcUrl.startsWith("http://") });
     const account = await server.getAccount(from).catch((err: unknown) => {
-      throw new StellarError("PAYER_NOT_FOUND", `demo payer ${from} not found on network (fund it via friendbot)`, String(err));
+      throw new StellarError("SIGNER_NOT_FOUND", `account ${from} not found on network (fund it via friendbot)`, String(err));
     });
-
-    const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: p.networkPassphrase })
-      .addOperation(
-        new Contract(p.assetContractId).call(
-          "transfer",
-          new Address(from).toScVal(),
-          new Address(p.toWAddress).toScVal(), // ScAddress::MuxedContract
-          nativeToScVal(p.stroops, { type: "i128" }),
-        ),
-      )
+    const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: net.networkPassphrase })
+      .addOperation(operation)
       .setTimeout(60)
       .build();
-
     const prepared = await server.prepareTransaction(tx).catch((err: unknown) => {
-      throw new StellarError("SIMULATION_FAILED", "transfer simulation failed (insufficient balance or unsupported asset?)", String(err));
+      throw new StellarError("SIMULATION_FAILED", `${what} simulation failed`, String(err));
     });
-    prepared.sign(payer);
+    prepared.sign(signer);
 
     const sent = await server.sendTransaction(prepared);
     if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
@@ -163,7 +138,76 @@ export const submitSacTransfer = (p: TransferParams): Promise<TransferResult> =>
     return { txHash: sent.hash, ledger: result.ledger, from };
   };
 
-  const next = payerQueue.then(run, run);
-  payerQueue = next.catch(() => undefined);
+  const next = (signerQueues.get(from) ?? Promise.resolve()).then(run, run);
+  signerQueues.set(from, next.catch(() => undefined));
   return next;
+};
+
+/* ───────────────────────── testnet payer ───────────────────────── */
+
+export interface TransferParams extends NetworkParams {
+  payerSecret: string;
+  assetContractId: string;
+  /** CAP-84 destination. Only ever passed as the `to` MuxedAddress argument. */
+  toWAddress: string;
+  stroops: bigint;
+}
+
+export type TransferResult = TxResult;
+
+/**
+ * Submits SAC `transfer(from: Address, to: MuxedAddress, amount: i128)`.
+ *
+ * CAP-84 rules enforced here:
+ *  - the W... address appears ONLY as the `to` argument;
+ *  - the tx source, the `from` argument and the auth signer are all the payer's plain G... account.
+ */
+export const submitSacTransfer = async (p: TransferParams): Promise<TransferResult> => {
+  if (!isValidWAddress(p.toWAddress)) {
+    throw new StellarError("INVALID_W_ADDRESS", "destination must be a valid W... muxed contract address");
+  }
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "transfer amount must be positive");
+  const from = Keypair.fromSecret(p.payerSecret).publicKey();
+  return submitInvocation(
+    p,
+    p.payerSecret,
+    new Contract(p.assetContractId).call(
+      "transfer",
+      new Address(from).toScVal(),
+      new Address(p.toWAddress).toScVal(), // ScAddress::MuxedContract
+      nativeToScVal(p.stroops, { type: "i128" }),
+    ),
+    "transfer (insufficient balance or unsupported asset?)",
+  );
+};
+
+/* ───────────────────────── treasury payouts ───────────────────────── */
+
+/** G... account or C... contract: the only address kinds a payout may go to. Never W... or M.... */
+export const isValidPayoutAddress = (address: string): boolean =>
+  StrKey.isValidEd25519PublicKey(address) || StrKey.isValidContract(address);
+
+export interface WithdrawParams extends NetworkParams {
+  adminSecret: string;
+  treasuryContractId: string;
+  assetContractId: string;
+  to: string;
+  stroops: bigint;
+}
+
+/** Treasury `withdraw(token, to, amount)`, authorised by the treasury admin key. */
+export const submitTreasuryWithdraw = async (p: WithdrawParams): Promise<TxResult> => {
+  if (!isValidPayoutAddress(p.to)) throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amount must be positive");
+  return submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call(
+      "withdraw",
+      new Address(p.assetContractId).toScVal(),
+      new Address(p.to).toScVal(),
+      nativeToScVal(p.stroops, { type: "i128" }),
+    ),
+    "treasury withdraw (is the treasury deployed, is this key its admin, can the destination hold the asset?)",
+  );
 };

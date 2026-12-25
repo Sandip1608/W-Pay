@@ -54,7 +54,12 @@ export const decodeTransferEvent = (event: rpc.Api.EventResponse, treasury: stri
   return { from, amount, toMuxedId };
 };
 
-export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher) => {
+export interface PollerHooks {
+  /** Called after commit when a deposit moved an invoice to a new status. */
+  onStatusChange?: (invoiceId: string, status: InvoiceStatus) => void;
+}
+
+export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher, hooks: PollerHooks = {}) => {
   const server = new rpc.Server(config.STELLAR_RPC_URL, {
     timeout: 15_000,
     allowHttp: config.STELLAR_RPC_URL.startsWith("http://"),
@@ -80,6 +85,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     if (!assetContractId || !decoded || decoded.amount <= 0n) return;
 
     const deliveryIds: number[] = [];
+    let changed: { invoiceId: string; status: InvoiceStatus } | undefined;
     db.transaction(() => {
       const invoice: InvoiceRow | undefined =
         decoded.toMuxedId === undefined ? undefined : db.getInvoiceByMuxedId(decoded.toMuxedId.toString());
@@ -113,6 +119,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       db.updateInvoice(invoice.id, received.toString(), next);
       log("info", "payment reconciled", { invoiceId: invoice.id, orderRef: invoice.order_ref, from: invoice.status, to: next, txHash: event.txHash, toMuxedId: invoice.muxed_id });
 
+      if (next !== invoice.status) changed = { invoiceId: invoice.id, status: next };
       if (next !== invoice.status && invoice.webhook_url) {
         deliveryIds.push(
           webhooks.enqueue(invoice.id, invoice.webhook_url, {
@@ -141,6 +148,9 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       }
     });
     for (const id of deliveryIds) webhooks.dispatch(id); // after commit
+    // TS cannot see the assignment inside the transaction callback.
+    const moved = changed as { invoiceId: string; status: InvoiceStatus } | undefined;
+    if (moved) hooks.onStatusChange?.(moved.invoiceId, moved.status);
   };
 
   const tick = async (): Promise<void> => {

@@ -1,19 +1,47 @@
 # W-Pay
 
-Invoice and deposit reconciliation for Stellar, built on **Protocol 30 (Bell) / CAP-84 muxed contract addresses**.
+Accept XLM and USDC on Stellar with a unique payment address per invoice — no memos, no per-customer
+accounts — and get paid out to your own wallet.
 
-One treasury contract (`C...`) becomes unlimited unique invoice addresses (`W...` = `C...` + a `uint64` id).
-No memos. No per-customer contract deployments. No custom Rust needed to receive (the optional treasury
-contract only exists to move funds out).
-
-Built for *Stellar Hacks: Full Orbit*.
+Built on **Protocol 30 (Bell) / CAP-84 muxed contract addresses**: one treasury contract (`C...`) becomes
+unlimited invoice addresses (`W...` = `C...` + a `uint64` id). Built for *Stellar Hacks: Full Orbit*.
 
 ```bash
 npm install && npm run demo      # → http://127.0.0.1:3000
 ```
 
 That one command creates the SQLite DB, generates a `.env` (fresh friendbot-funded testnet payer + treasury
-address), and starts the API, the event poller and the dashboard. Nothing else to install or run.
+address), and starts the API, the event poller, the dashboard and the hosted checkout pages.
+
+| Hosted checkout (one link per invoice) | Merchant dashboard |
+| --- | --- |
+| <img src="docs/checkout.png" width="300" alt="Checkout page with QR code"> | <img src="docs/dashboard.png" width="560" alt="Merchant dashboard"> |
+
+## Who it is for
+
+- **Online merchants and invoicing tools.** Create an invoice by API, send the customer a checkout link,
+  receive a signed webhook when it is paid, and have the money swept to your own account.
+- **Exchanges, custodians and wallets-as-a-service.** Give every user a permanent deposit address and
+  attribute deposits automatically.
+
+Both solve the same problem today in one of two ways, and both hurt:
+
+| | Shared address + memo | One account per customer | **W-Pay (`W...` per invoice)** |
+| --- | --- | --- | --- |
+| Customer must type something extra | Yes, the memo | No | **No** |
+| Deposit lost or stuck if they get it wrong | Yes — forgotten memos are a top support cost | No | **No — the id is inside the address** |
+| On-chain cost per customer | None | Account reserve + a key to guard | **None** |
+| Funds end up | One account | Scattered; must be swept from each | **One treasury, paid out per invoice** |
+| Works for contract (smart-wallet) treasuries | No | No | **Yes** |
+
+## What a merchant gets
+
+1. **An API key** (`POST /api/merchants`) tied to a payout address. Everything is scoped to that key.
+2. **Invoices in XLM or USDC** (or any Stellar Asset Contract), each with its own `W...` address.
+3. **A hosted checkout page** at `/pay/<invoice id>`: amount, QR code, address, live status. No login.
+4. **Signed webhooks** when an invoice becomes `UNDERPAID`, `PAID` or `OVERPAID`, and when it is paid out.
+5. **Payouts**: `POST /api/invoices/:id/settle` moves what the invoice received from the treasury to the
+   merchant's payout address — or set `AUTO_SETTLE=true` and it happens the moment an invoice is paid.
 
 ## Live on testnet
 
@@ -28,6 +56,10 @@ address), and starts the API, the event poller and the dashboard. Nothing else t
 | Invoice payment to a `W...` address → `PAID` | [`63d853bc…85ffa204`](https://stellar.expert/explorer/testnet/tx/63d853bc15faddc95e397932a896d64759efb36aee791f1f62b0b85385ffa204) |
 | Payment to an unknown id → stored, not credited | [`6dd1b8f3…f73f80c4`](https://stellar.expert/explorer/testnet/tx/6dd1b8f3685ee50268ff0fc14c64d8ce8a843a38580c9f63df377e1df73f80c4) |
 | Treasury `withdraw` of 3 XLM by the admin | [`17f63426…48d4df95`](https://stellar.expert/explorer/testnet/tx/17f634263a5b2988a8592e31f54a4451bf481c578e4da718e2f0d1ca48d4df95) |
+| USDC invoice paid to a `W...` address → `PAID` | [`89fc332a…f9c22215`](https://stellar.expert/explorer/testnet/tx/89fc332a889a25d0d0a1873117750ba251b617dd4445a5e935d1faa5f9c22215) |
+| USDC payout from the treasury to the merchant | [`0a038ee6…cdf614ea`](https://stellar.expert/explorer/testnet/tx/0a038ee61081166ca0f80ccac28bc432ed5b9a47f6a05d110bf50430cdf614ea) |
+| Partial payout (0.5 XLM) of an underpaid invoice, then the remaining 1.5 | [`de89431c…d1845bfa`](https://stellar.expert/explorer/testnet/tx/de89431c46f0c6611975d94e638e8bfcd76f6ae5613a079e400312d3d1845bfa), [`4dce26a7…aafe60682`](https://stellar.expert/explorer/testnet/tx/4dce26a7b235b3f0c04ca4764a668984d79a8515d6290af2fe9fd95aafe60682) |
+| USDC (Circle testnet) asset contract | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 
 Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
 map carries `to_muxed_id`, which is the invoice.
@@ -77,10 +109,16 @@ from events. That is exactly what this service does.
 
 ## Verify it on testnet
 
-**Dashboard (1 click).** `npm run demo`, open http://127.0.0.1:3000, click **Create invoice**, then
-**Pay Test Invoice**. Within ~5–10 s the row flips to `PAID`, a tx link to Stellar Expert appears, and the
-webhook panel shows a `DELIVERED` signed POST. **Pay half** produces `UNDERPAID`; **Send extra** on a paid
-invoice produces `OVERPAID`.
+**Dashboard.** `npm run demo`, open http://127.0.0.1:3000 and:
+
+1. Click **Create merchant** (the payout address is prefilled with the demo account).
+2. Click **Create invoice**, then **Checkout ↗** to open the customer's page.
+3. On the checkout page click **Pay … (test wallet)**. Within ~5–10 s it flips to a green tick; back on the
+   dashboard the row is `PAID` with a Stellar Expert link and a `DELIVERED` signed webhook.
+4. Click **Pay out** to sweep the funds from the treasury to the payout address.
+
+**Pay half** produces `UNDERPAID`; **Send extra** on a paid invoice produces `OVERPAID`.
+For USDC invoices run `npm run fund:usdc` once: it gives the demo payer testnet USDC by swapping test XLM.
 
 **CLI (no browser).**
 
@@ -88,41 +126,54 @@ invoice produces `OVERPAID`.
 npm run demo:e2e
 ```
 
-Creates an invoice, round-trips the `W...` address through `/api/decode`, submits a real SAC transfer, waits
-for the poller, checks the webhook HMAC, and prints the tx hash. Look the hash up on
-`https://stellar.expert/explorer/testnet/tx/<hash>` — the `transfer` event's data carries `to_muxed_id`.
+Creates a merchant and an invoice, round-trips the `W...` address through `/api/decode`, submits a real SAC
+transfer, waits for the poller, checks the webhook HMAC, then pays the merchant out of the treasury and checks
+the `invoice.settled` webhook. It prints both tx hashes.
 
-**Your own wallet.** Send any amount of the invoice's asset to its `W...` address from a wallet/SDK that
-supports CAP-84 (e.g. `@stellar/stellar-sdk` ≥ 17). The poller picks it up the same way.
+**Your own wallet.** Send the invoice's asset to its `W...` address from a wallet/SDK that supports CAP-84
+(e.g. `@stellar/stellar-sdk` ≥ 17). The poller picks it up the same way.
 
 **curl.**
 
 ```bash
-curl -s localhost:3000/api/invoices -H 'content-type: application/json' -d '{
-  "orderRef": "ORDER-1",
-  "assetContractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
-  "expectedAmount": "1.5",
+KEY=$(curl -s localhost:3000/api/merchants -H 'content-type: application/json' \
+  -d '{"name":"My Shop","payoutAddress":"G...your account..."}' | jq -r .apiKey)
+
+curl -s localhost:3000/api/invoices -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{
+  "orderRef": "ORDER-1", "asset": "USDC", "expectedAmount": "12.50",
   "webhookUrl": "http://127.0.0.1:3000/api/demo-webhook"
 }'
+# open http://127.0.0.1:3000/pay/<id>, or:
 curl -s -X POST localhost:3000/api/invoices/<id>/pay-test
-curl -s localhost:3000/api/invoices
+curl -s localhost:3000/api/invoices -H "authorization: Bearer $KEY"
+curl -s -X POST localhost:3000/api/invoices/<id>/settle -H "authorization: Bearer $KEY"
 ```
 
 ## API
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `POST` | `/api/invoices` | `{ orderRef, assetContractId, expectedAmount, webhookUrl? }` → invoice with `muxedId` + `wAddress` (`PENDING`) |
-| `GET` | `/api/invoices?limit=` | invoices with status, received amount, payments and tx hashes |
-| `GET` | `/api/decode/:wAddress` | strict validate + decode → `{ contractId, muxedId }` |
-| `POST` | `/api/invoices/:id/pay-test` | real testnet SAC transfer from the demo payer. Body `{ amount? }`, default = remaining |
-| `GET` | `/api/deliveries?limit=` | webhook attempts, payloads, signatures |
-| `GET` | `/api/events?limit=` | every transfer the poller saw, including unmatched ones and why |
-| `GET` | `/api/config` | treasury, demo asset, poller status |
-| `POST` | `/api/demo-webhook` | demo receiver: verifies `X-Signature-256`, returns 200/401 |
+Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that merchant's data.
 
-Amounts are decimal strings in asset units (7 decimals, like every SAC). `muxedId` is a decimal string because
-`uint64` exceeds JS safe integers. Errors are always `{ code, message, details }`.
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/merchants` | – | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) |
+| `GET` | `/api/merchants/me` | key | the merchant behind the key |
+| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount, webhookUrl? }` → invoice with `wAddress`, `checkoutPath` |
+| `GET` | `/api/invoices?limit=` | key | invoices with status, received / settled amounts, payments and payouts |
+| `GET` | `/api/invoices/:id` | key | one invoice |
+| `POST` | `/api/invoices/:id/settle` | key | pay out everything received and not yet settled → `{ amount, to, txHash }` |
+| `GET` | `/api/deliveries?limit=` | key | webhook attempts, payloads, signatures |
+| `GET` | `/api/events?limit=` | key | payments to your invoices, plus transfers nobody could be credited for and why |
+| `GET` | `/pay/:id` | – | hosted checkout page |
+| `GET` | `/api/public/invoices/:id` | – | what the checkout page shows (no merchant account data) |
+| `GET` | `/api/public/invoices/:id/qr.svg` | – | QR code of the `W...` address |
+| `GET` | `/api/decode/:wAddress` | – | strict validate + decode → `{ contractId, muxedId }` |
+| `GET` | `/api/config` | – | treasury, supported assets, poller status |
+| `POST` | `/api/invoices/:id/pay-test` | – | demo only: real testnet transfer from the demo payer. Body `{ amount? }`, default = remaining |
+| `POST` | `/api/demo-webhook` | – | demo receiver: verifies `X-Signature-256`, returns 200/401 |
+
+`asset` is a code from `/api/config` (`XLM`, `USDC`). Amounts are decimal strings in asset units (7 decimals,
+like every SAC). `muxedId` is a decimal string because `uint64` exceeds JS safe integers. Errors are always
+`{ code, message, details }`.
 
 ### Webhook
 
@@ -134,6 +185,9 @@ X-Signature-256: sha256=<hex HMAC-SHA256(WEBHOOK_SECRET, raw body)>
   "invoice": { "id", "orderRef", "status", "previousStatus", "expectedAmount", "receivedAmount", "muxedId", "wAddress", "assetContractId" },
   "payment": { "eventId", "txHash", "ledger", "from", "amount" } }
 ```
+
+A payout sends `"type": "invoice.settled"` with the same `invoice` object and
+`"settlement": { "id", "to", "amount", "txHash", "ledger" }`.
 
 Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up to 3 attempts
 (backoff 1 s, 4 s; 5 s timeout each); every attempt is recorded in the `deliveries` table.
@@ -149,6 +203,15 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - Transfers to the bare `C...` (`NO_MUXED_ID`) or to an unknown id (`UNKNOWN_MUXED_ID`) are stored, not credited.
 - Amounts accumulate per invoice: `0 < received < expected` → `UNDERPAID`, `==` → `PAID`, `>` → `OVERPAID`.
 
+## Payout rules
+
+- A payout is `received − already paid out`, sent with the treasury's `withdraw(token, to, amount)`.
+- The amount is reserved in the database before the transaction is submitted, so simultaneous requests pay once.
+- A payout that definitely failed (rejected, or the destination cannot hold the asset) is marked `FAILED` and
+  the amount becomes payable again. One whose outcome is unknown stays `PENDING` and is never re-sent automatically.
+- Payouts never change invoice status; status only follows on-chain deposits.
+- A USDC payout needs a payout account with a USDC trustline. XLM payouts to a not-yet-created account work.
+
 ## What is real, what is demo-only
 
 **Real**
@@ -157,6 +220,8 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - Every payment is a real testnet transaction against the real SAC `transfer`.
 - All reconciliation comes from real `getEvents` responses. `pay-test` never touches the invoice; nothing on-chain is mocked.
 - Cursor persistence, dedup, status machine, HMAC signing, retry log.
+- USDC: invoices, payments and payouts were exercised with Circle's testnet USDC, not only XLM.
+- Payouts are real treasury contract calls; merchant isolation is enforced on every keyed endpoint.
 
 **Testnet-demo-only**
 
@@ -173,13 +238,16 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 
 **Not built (by design or by time)**
 
-- No auth, API keys, rate limiting or multi-tenancy. The server binds to `127.0.0.1` by default for that
-  reason (`HOST=0.0.0.0` to expose). `webhookUrl` is not SSRF-filtered.
+- Merchant signup is open and there is no rate limiting, key rotation or dashboard login beyond the API key
+  kept in the browser. The server binds to `127.0.0.1` by default for that reason (`HOST=0.0.0.0` to expose).
+  `webhookUrl` is not SSRF-filtered, and all merchants share one webhook signing secret.
+- One treasury and one admin key serve every merchant. That is custodial: the operator holds the funds until
+  payout. A production build would give each merchant its own treasury or a multi-sig admin.
 - No backfill beyond RPC retention: if the service is down longer than the RPC event window, deposits in the
   gap are skipped (and logged). A production build would backfill from an indexer or archive RPC.
-- No expiry, refunds, or sweeping. No classic `M...` / memo matching — CAP-84 only.
+- No invoice expiry or refunds. No classic `M...` / memo matching — CAP-84 only.
 - Webhook retries are in-process; rows left `PENDING` by a crash are re-sent on next boot.
-- Verified with native XLM. Other SACs should behave the same (same event shape) but were not exercised.
+- Verified with native XLM and testnet USDC only.
 
 ## Tests
 
@@ -190,8 +258,9 @@ npm run demo:e2e    # real testnet round trip
 ```
 
 `npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
-and the poller run against a local fake RPC: status transitions, accumulation, replay dedup, look-alike token
-contracts, unknown ids and bare `C...` transfers.
+the HTTP API (API-key auth, merchant isolation, asset codes, public checkout, QR), and the poller run against a
+local fake RPC: status transitions, accumulation, replay dedup, look-alike token contracts, unknown ids and
+bare `C...` transfers.
 
 ## Configuration
 
@@ -201,15 +270,18 @@ and never overwrites existing values.
 ## Layout
 
 ```
-src/server.ts    REST API + static dashboard
+src/server.ts    REST API, merchant auth, checkout + dashboard
 src/poller.ts    getEvents cursor loop + to_muxed_id matcher
 src/webhook.ts   HMAC-SHA256 dispatcher + delivery log
+src/settlement.ts  payouts from the treasury to merchants
 src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer
-src/db.ts        SQLite schema: invoices, sync_state, events, deliveries
+src/db.ts        SQLite schema: merchants, invoices, events, deliveries, settlements, sync_state
 src/config.ts    env validation (zod) + JSON logger
-public/index.html  dashboard (no build step)
+public/index.html  merchant dashboard (no build step)
+public/pay.html    hosted checkout page
 scripts/setup.ts   .env bootstrap (friendbot payer, treasury address)
 scripts/demo.ts    end-to-end CLI demo
+scripts/fund-usdc.ts  give the demo payer testnet USDC
 scripts/treasury.ts  deploy / balance / withdraw for the treasury contract
 contracts/treasury  minimal Soroban treasury (build: stellar contract build)
 ```

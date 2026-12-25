@@ -49,6 +49,7 @@
   label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); min-width: 0; }
   label.wide { grid-column: 1 / -1; }
   @media (max-width: 520px) { label { grid-column: 1 / -1; } }
+  select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); color: var(--ink); font: inherit; }
   input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); color: var(--ink); font: inherit; }
   input.mono { font: 12.5px var(--mono); }
   input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -79,6 +80,7 @@
   .empty { text-align: center; color: var(--muted); padding: 22px 10px; }
   details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
   pre { margin: 6px 0 0; padding: 10px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; font: 12px/1.45 var(--mono); overflow-x: auto; max-width: 560px; }
+  #app:not([hidden]) { display: grid; gap: 20px; }
   .banner { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); font-size: 13.5px; }
 </style>
 </head>
@@ -92,6 +94,31 @@
 
   <section id="banner" class="banner" hidden></section>
 
+  <section id="signup" hidden>
+    <h2>Create a merchant</h2>
+    <p class="muted" style="margin:0 0 12px;font-size:13.5px">Every merchant gets its own API key and a payout address. Invoices, webhooks and payouts are scoped to that key.</p>
+    <form id="signupForm">
+      <label>Business name<input name="name" required maxlength="80" value="Demo Store" autocomplete="off"></label>
+      <label>Payout address (G… or C…)<input class="mono" name="payoutAddress" required spellcheck="false" autocomplete="off"></label>
+      <div class="row wide" style="grid-column:1/-1">
+        <button type="submit">Create merchant</button>
+        <span class="msg" id="signupMsg" role="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section id="merchantBar" hidden>
+    <h2>Merchant</h2>
+    <div class="row" style="justify-content:space-between">
+      <div><b id="merchantName"></b> <span class="muted">· payouts to</span> <span class="mono" id="merchantPayout"></span></div>
+      <button class="icon" id="signOut" type="button">switch merchant</button>
+    </div>
+    <div id="keyOnce" hidden style="margin-top:10px">
+      <div class="muted" style="font-size:12.5px">API key — shown once, stored in this browser only. Use it as <span class="mono">Authorization: Bearer …</span></div>
+      <pre id="keyValue" style="max-width:none"></pre>
+    </div>
+  </section>
+
   <section>
     <h2>How an invoice address is built</h2>
     <div class="anatomy">
@@ -103,13 +130,14 @@
     </div>
   </section>
 
+  <div id="app" hidden>
   <div class="grid2">
     <section>
       <h2>New invoice</h2>
       <form id="form">
         <label>Order ref<input name="orderRef" required maxlength="120" autocomplete="off"></label>
         <label>Expected amount<input name="expectedAmount" required inputmode="decimal" value="1.5" autocomplete="off"></label>
-        <label class="wide">Asset contract (SAC)<input class="mono" name="assetContractId" required spellcheck="false" autocomplete="off"></label>
+        <label class="wide">Asset<select name="asset" required></select></label>
         <label class="wide">Webhook URL (optional — prefilled with the built-in demo receiver)<input class="mono" name="webhookUrl" type="url" spellcheck="false" autocomplete="off"></label>
         <div class="row wide" style="grid-column:1/-1">
           <button type="submit">Create invoice</button>
@@ -133,7 +161,7 @@
     <h2>Invoices</h2>
     <div class="scroll">
       <table>
-        <thead><tr><th>Order ref</th><th>W… address</th><th>muxed_id</th><th>Received / expected</th><th>Status</th><th>Transactions</th><th></th></tr></thead>
+        <thead><tr><th>Order ref</th><th>W… address</th><th>Received / expected</th><th>Status</th><th>Payments</th><th>Payout</th><th></th></tr></thead>
         <tbody id="invoices"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
       </table>
     </div>
@@ -149,6 +177,7 @@
       </table>
     </div>
   </section>
+  </div>
 </main>
 
 <script>
@@ -159,9 +188,12 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 const short = (s, head = 6, tail = 6) => (s.length > head + tail + 1 ? `${s.slice(0, head)}…${s.slice(-tail)}` : s);
-const api = async (url, opts) => {
-  const res = await fetch(url, opts);
+const KEY = "wpay.apiKey";
+let apiKey = localStorage.getItem(KEY);
+const api = async (url, opts = {}) => {
+  const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) } });
   const body = await res.json().catch(() => ({}));
+  if (res.status === 401 && apiKey) { apiKey = null; localStorage.removeItem(KEY); merchant = null; }
   if (!res.ok) {
     const detail = Array.isArray(body.details) ? ` — ${body.details.map((d) => `${d.path}: ${d.message}`).join("; ")}` : "";
     throw new Error(`${body.message || `HTTP ${res.status}`}${detail}`);
@@ -172,7 +204,9 @@ const post = (url, body) => api(url, { method: "POST", headers: { "content-type"
 const setMsg = (node, text, kind = "") => { node.textContent = text; node.className = `msg ${kind}`; };
 
 let cfg = null;
+let merchant = null;
 const paying = new Set();
+const settling = new Set();
 const openPayloads = new Set();
 
 const copyBtn = (text) => {
@@ -200,6 +234,21 @@ const pay = async (invoice, amount) => {
   }
 };
 
+const settle = async (invoice) => {
+  settling.add(invoice.id);
+  setMsg($("payMsg"), `Paying out ${invoice.unsettledAmount} ${invoice.asset} from the treasury…`);
+  refresh();
+  try {
+    const s = await post(`/api/invoices/${invoice.id}/settle`, {});
+    setMsg($("payMsg"), `Paid out ${s.amount} ${invoice.asset} to ${short(s.to, 6, 6)} in tx ${short(s.txHash, 8, 8)}.`, "ok");
+  } catch (err) {
+    setMsg($("payMsg"), `Payout failed: ${err.message}`, "err");
+  } finally {
+    settling.delete(invoice.id);
+    refresh();
+  }
+};
+
 const halfOf = (amount) => {
   const [i, f = ""] = amount.split(".");
   const half = (BigInt(i) * 10000000n + BigInt(f.padEnd(7, "0"))) / 2n;
@@ -209,7 +258,7 @@ const halfOf = (amount) => {
 const renderInvoices = (invoices) => {
   const body = $("invoices");
   if (!invoices.length) {
-    body.replaceChildren(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: "No invoices yet. Create one above, then pay it with one click." })));
+    body.replaceChildren(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: "No invoices yet. Create one above, then open its checkout link or pay it with one click." })));
     return;
   }
   body.replaceChildren(...invoices.map((inv) => {
@@ -229,15 +278,24 @@ const renderInvoices = (invoices) => {
       extra.addEventListener("click", () => pay(inv, "0.1"));
       actions.append(extra);
     }
+    actions.append(el("a", { href: inv.checkoutPath, target: "_blank", rel: "noopener", textContent: "Checkout ↗", style: "font-size:12.5px;white-space:nowrap" }));
+    const payout = el("div", { className: "txs" }, ...inv.settlements.map((s) => s.txHash
+      ? el("a", { className: "mono", href: s.explorerUrl, target: "_blank", rel: "noopener", textContent: `${s.amount} · ${short(s.txHash, 6, 6)} ↗`, title: `to ${s.to}` })
+      : el("span", { className: "muted", style: "font-size:12px", textContent: `${s.status}${s.error ? `: ${s.error.slice(0, 60)}` : ""}`, title: s.error || "" })));
+    if (Number(inv.unsettledAmount) > 0 && inv.status !== "PENDING" && cfg?.settlementEnabled) {
+      const sb = el("button", { className: "sm ghost", type: "button", disabled: settling.has(inv.id), textContent: settling.has(inv.id) ? "Paying out…" : `Pay out ${inv.unsettledAmount}`, title: "Send the received funds from the treasury to your payout address" });
+      sb.addEventListener("click", () => settle(inv));
+      payout.append(sb);
+    }
     const txs = el("div", { className: "txs" }, ...inv.payments.map((p) =>
       el("a", { className: "mono", href: p.explorerUrl, target: "_blank", rel: "noopener", textContent: `${short(p.txHash, 6, 6)} ↗`, title: `${p.amount} from ${p.from} · ledger ${p.ledger}` })));
     return el("tr", {},
       el("td", { textContent: inv.orderRef }),
       el("td", {}, el("span", { className: "addr" }, el("span", { className: "mono", textContent: short(inv.wAddress, 8, 8), title: inv.wAddress }), copyBtn(inv.wAddress))),
-      el("td", { className: "mono", textContent: inv.muxedId }),
-      el("td", { className: "num", textContent: `${inv.receivedAmount} / ${inv.expectedAmount}` }),
+      el("td", { className: "num", textContent: `${inv.receivedAmount} / ${inv.expectedAmount} ${inv.asset}` }),
       el("td", {}, el("span", { className: `badge ${inv.status}`, textContent: inv.status })),
       el("td", {}, inv.payments.length ? txs : el("span", { className: "muted", textContent: "—" })),
+      el("td", {}, payout.childNodes.length ? payout : el("span", { className: "muted", textContent: "—" })),
       el("td", {}, actions),
     );
   }));
@@ -254,7 +312,7 @@ const renderDeliveries = (deliveries) => {
   }
   body.replaceChildren(...deliveries.map((d) => {
     const det = el("details", { open: openPayloads.has(d.id) },
-      el("summary", { textContent: `${d.payload.type} → ${d.payload.invoice.status}` }),
+      el("summary", { textContent: d.payload.type === "invoice.settled" ? `${d.payload.type} → ${d.payload.settlement.amount} paid out` : `${d.payload.type} → ${d.payload.invoice.status}` }),
       el("pre", { textContent: `X-Signature-256: ${d.signature}\n\n${JSON.stringify(d.payload, null, 2)}` }));
     det.addEventListener("toggle", () => (det.open ? openPayloads.add(d.id) : openPayloads.delete(d.id)));
     return el("tr", {},
@@ -280,10 +338,26 @@ const refresh = async () => {
   if (refreshing) return;
   refreshing = true;
   try {
-    const [c, inv, del] = await Promise.all([api("/api/config"), api("/api/invoices"), api("/api/deliveries?limit=15")]);
-    if (!cfg) {
+    const c = await api("/api/config");
+    const firstLoad = !cfg;
+    cfg = c;
+    renderSync(c.poller);
+    $("treasury").textContent = c.treasuryContractId;
+    if (apiKey && !merchant) { try { merchant = await api("/api/merchants/me"); } catch { /* key no longer valid: fall through to signup */ } }
+    $("signup").hidden = Boolean(merchant);
+    $("merchantBar").hidden = !merchant;
+    $("app").hidden = !merchant;
+    if (!merchant) {
+      const pf = $("signupForm").payoutAddress;
+      if (!pf.value && c.demoPayer) pf.value = c.demoPayer;
+      return;
+    }
+    $("merchantName").textContent = merchant.name;
+    $("merchantPayout").textContent = merchant.payoutAddress;
+    const [inv, del] = await Promise.all([api("/api/invoices"), api("/api/deliveries?limit=15")]);
+    if (firstLoad || !$("form").asset.options.length) {
       const f = $("form");
-      f.assetContractId.value = c.demoAssetContractId;
+      f.asset.replaceChildren(...c.assets.map((a) => el("option", { value: a.code, textContent: `${a.code} — ${a.contractId.slice(0, 6)}…${a.contractId.slice(-6)}` })));
       f.webhookUrl.value = `${location.origin}/api/demo-webhook`;
       f.orderRef.value = `ORDER-${Math.floor(1000 + Math.random() * 9000)}`;
       $("treasury").textContent = c.treasuryContractId;
@@ -292,8 +366,6 @@ const refresh = async () => {
         $("banner").textContent = "DEMO_PAYER_SECRET is not set, so the Pay buttons are disabled. Run `npm run setup`, or pay the W… address from any CAP-84 capable wallet.";
       }
     }
-    cfg = c;
-    renderSync(c.poller);
     renderInvoices(inv.invoices);
     renderDeliveries(del.deliveries);
   } catch (err) {
@@ -328,6 +400,27 @@ const decode = async () => {
 };
 $("decodeBtn").addEventListener("click", decode);
 $("decodeIn").addEventListener("keydown", (e) => { if (e.key === "Enter") decode(); });
+
+$("signupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const m = await post("/api/merchants", Object.fromEntries(new FormData(e.currentTarget)));
+    apiKey = m.apiKey;
+    localStorage.setItem(KEY, apiKey);
+    merchant = m;
+    $("keyOnce").hidden = false;
+    $("keyValue").textContent = m.apiKey;
+    refresh();
+  } catch (err) {
+    setMsg($("signupMsg"), err.message, "err");
+  }
+});
+$("signOut").addEventListener("click", () => {
+  apiKey = null; merchant = null;
+  localStorage.removeItem(KEY);
+  $("keyOnce").hidden = true;
+  refresh();
+});
 
 refresh();
 setInterval(refresh, 2500);
