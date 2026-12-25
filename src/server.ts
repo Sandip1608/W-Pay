@@ -33,6 +33,10 @@ export const createApp = (config: Config) => {
   app.get("/pay/:id", (_req, res) => {
     res.sendFile(path.join(publicDir, "pay.html"));
   });
+  // The wallet connector is served from our own origin, not a third-party CDN.
+  app.get("/vendor/freighter-api.js", (_req, res) => {
+    res.sendFile(path.join(publicDir, "..", "node_modules", "@stellar", "freighter-api", "build", "index.min.js"));
+  });
   app.use(express.static(publicDir));
   app.use(errorHandler);
 

@@ -64,6 +64,10 @@ export interface InvoiceRow {
   expires_at: string | null;
   /** JSON array of { to, bps, label } paid alongside the merchant on settlement. */
   splits: string | null;
+  /** Set when the invoice was priced in fiat: the amount, its currency, and the locked asset price. */
+  fiat_amount: string | null;
+  fiat_currency: string | null;
+  fiat_rate: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -214,14 +218,17 @@ export const openDb = (dbPath: string) => {
     sql.exec("ALTER TABLE invoices ADD COLUMN merchant_id TEXT REFERENCES merchants (id)");
   if (!invoiceCols.some((c) => c.name === "expires_at")) sql.exec("ALTER TABLE invoices ADD COLUMN expires_at TEXT");
   if (!invoiceCols.some((c) => c.name === "splits")) sql.exec("ALTER TABLE invoices ADD COLUMN splits TEXT");
+  for (const col of ["fiat_amount", "fiat_currency", "fiat_rate"]) {
+    if (!invoiceCols.some((c) => c.name === col)) sql.exec(`ALTER TABLE invoices ADD COLUMN ${col} TEXT`);
+  }
   const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
   if (!settlementCols.some((c) => c.name === "breakdown")) sql.exec("ALTER TABLE settlements ADD COLUMN breakdown TEXT");
   sql.exec("CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices (merchant_id, created_at DESC)");
 
   const stmts = {
     insertInvoice: sql.prepare(
-      `INSERT INTO invoices (id, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, created_at, updated_at)
-       VALUES (@id, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @ts, @ts)`,
+      `INSERT INTO invoices (id, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, fiat_amount, fiat_currency, fiat_rate, created_at, updated_at)
+       VALUES (@id, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @fiat_amount, @fiat_currency, @fiat_rate, @ts, @ts)`,
     ),
     invoiceById: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE id = ?"),
     invoiceByMuxedId: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE muxed_id = ?"),
@@ -302,8 +309,18 @@ export const openDb = (dbPath: string) => {
 
     insertInvoice: (
       i: Pick<InvoiceRow, "id" | "order_ref" | "asset_contract_id" | "expected_amount" | "muxed_id" | "w_address" | "webhook_url"> &
-        Partial<Pick<InvoiceRow, "merchant_id" | "expires_at" | "splits">>,
-    ) => stmts.insertInvoice.run({ merchant_id: null, expires_at: null, splits: null, ...i, ts: now() }),
+        Partial<Pick<InvoiceRow, "merchant_id" | "expires_at" | "splits" | "fiat_amount" | "fiat_currency" | "fiat_rate">>,
+    ) =>
+      stmts.insertInvoice.run({
+        merchant_id: null,
+        expires_at: null,
+        splits: null,
+        fiat_amount: null,
+        fiat_currency: null,
+        fiat_rate: null,
+        ...i,
+        ts: now(),
+      }),
     getInvoice: (id: string) => stmts.invoiceById.get(id),
     getInvoiceByMuxedId: (muxedId: string) => stmts.invoiceByMuxedId.get(muxedId),
     listInvoices: (merchantId: string, limit: number) => stmts.listInvoices.all(merchantId, limit),

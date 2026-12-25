@@ -19,6 +19,7 @@ const config = loadConfig({
   STELLAR_RPC_URL: "http://127.0.0.1:9",
   PLATFORM_FEE_ADDRESS: FEE_ADDRESS,
   PLATFORM_FEE_BPS: "250",
+  PRICE_STATIC: JSON.stringify({ XLM: { USD: 0.125, EUR: 0.1 }, USDC: { USD: 1 } }),
   PAYWALL_PRICE: "0.05",
 });
 const server = createApp(config);
@@ -251,4 +252,85 @@ test("pay-per-request: 402 with a one-time address, 200 once paid, and one respo
   const reused = await call("GET", url, undefined, undefined, header);
   assert.equal(reused.status, 409);
   assert.equal(reused.json.code, "PAYMENT_ALREADY_USED");
+});
+
+test("fiat-priced invoices convert at the current rate, lock it, and expire", async () => {
+  const m = await signup("Fiat");
+  const xlm = await call("POST", "/api/invoices", { orderRef: "f1", asset: "XLM", fiatAmount: "12.50", fiatCurrency: "usd" }, m.apiKey);
+  assert.equal(xlm.status, 201);
+  assert.equal(xlm.json.expectedAmount, "100"); // 12.50 USD at 0.125 USD per XLM
+  assert.deepEqual(xlm.json.fiat, { amount: "12.50", currency: "USD", rate: "0.12500000" });
+  const lock = (Date.parse(xlm.json.expiresAt) - Date.now()) / 60_000;
+  assert.ok(lock > 14 && lock <= 15, "rate is locked for the default window");
+
+  const eur = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "f2", asset: "XLM", fiatAmount: 5, fiatCurrency: "EUR", expiresInMinutes: 60 },
+    m.apiKey,
+  );
+  assert.equal(eur.json.expectedAmount, "50");
+  assert.ok((Date.parse(eur.json.expiresAt) - Date.now()) / 60_000 > 59);
+
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "f3", asset: "USDC", fiatAmount: "20" }, m.apiKey)).json.expectedAmount,
+    "20",
+  );
+  const pub = (await call("GET", `/api/public/invoices/${xlm.json.id}`)).json;
+  assert.deepEqual(pub.fiat, { amount: "12.50", currency: "USD", rate: "0.12500000" });
+
+  // exactly one way of giving the amount; known currency; an asset that has a price
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "f4", asset: "XLM", fiatAmount: "1", expectedAmount: "1" }, m.apiKey)).status,
+    400,
+  );
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "f5", asset: "XLM", fiatAmount: "1", fiatCurrency: "JPY" }, m.apiKey)).status,
+    400,
+  );
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "f6", asset: "USDC", fiatAmount: "1", fiatCurrency: "EUR" }, m.apiKey)).json.code,
+    "RATE_UNAVAILABLE",
+  );
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "f7", assetContractId: TREASURY, fiatAmount: "1" }, m.apiKey)).json.code,
+    "FIAT_UNSUPPORTED_ASSET",
+  );
+});
+
+test("CSV export lists only the merchant's invoices and neutralises spreadsheet formulas", async () => {
+  const m = await signup("Books");
+  const other = await signup("Someone else");
+  await call("POST", "/api/invoices", { orderRef: '=HYPERLINK("http://evil")', asset: "XLM", expectedAmount: "1" }, m.apiKey);
+  await call("POST", "/api/invoices", { orderRef: "plain, with comma", asset: "USDC", fiatAmount: "20" }, m.apiKey);
+  await call("POST", "/api/invoices", { orderRef: "not-mine", asset: "XLM", expectedAmount: "1" }, other.apiKey);
+  const csv = await call("GET", "/api/export/invoices.csv", undefined, m.apiKey);
+  assert.equal(csv.status, 200);
+  assert.match(csv.type, /text\/csv/);
+  const lines = csv.text.trim().split("\r\n");
+  assert.equal(lines.length, 3);
+  assert.ok(lines[0]?.startsWith("invoice_id,order_ref,"));
+  assert.ok(csv.text.includes(`"'=HYPERLINK(""http://evil"")"`));
+  assert.ok(csv.text.includes('"plain, with comma"'));
+  assert.ok(csv.text.includes(",20,USD,1.00000000,"));
+  assert.ok(!csv.text.includes("not-mine"));
+  assert.equal((await call("GET", "/api/export/invoices.csv")).status, 401);
+});
+
+test("wallet payment endpoints validate the payer and refuse foreign transactions", async () => {
+  const m = await signup("Wallet");
+  const inv = (await call("POST", "/api/invoices", { orderRef: "w1", asset: "XLM", expectedAmount: "1" }, m.apiKey)).json;
+  assert.equal((await call("POST", `/api/public/invoices/${inv.id}/payment-tx`, { from: "nope" })).status, 400);
+  assert.equal(
+    (await call("POST", `/api/public/invoices/${inv.id}/payment-tx/submit`, { signedXdr: "AAAA" })).json.code,
+    "UNSUPPORTED_TRANSACTION",
+  );
+  assert.equal(
+    (await call("POST", "/api/public/invoices/00000000-0000-0000-0000-000000000000/payment-tx", { from: Keypair.random().publicKey() }))
+      .status,
+    404,
+  );
+  const script = await call("GET", "/vendor/freighter-api.js");
+  assert.equal(script.status, 200);
+  assert.ok(script.text.includes("freighterApi"));
 });

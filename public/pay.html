@@ -64,6 +64,7 @@
   <div class="brand"><b>W</b>-Pay · Stellar testnet</div>
   <div class="card" id="card"><div class="note">Loading invoice…</div></div>
 </main>
+<script src="/vendor/freighter-api.js"></script>
 <script>
 const id = location.pathname.split("/").filter(Boolean).pop();
 const el = (tag, props = {}, ...children) => {
@@ -97,6 +98,38 @@ const payTest = async () => {
   }
 };
 
+// Pay from the customer's own browser wallet: the server prepares the transfer, the wallet signs it.
+const payWallet = async () => {
+  paying = true;
+  message = { text: "Connecting to your wallet…", kind: "" };
+  last = ""; refresh();
+  try {
+    const wallet = window.freighterApi;
+    const conn = wallet ? await wallet.isConnected() : { isConnected: false };
+    if (!conn.isConnected) throw new Error("no Stellar browser wallet found. Install Freighter (Varial), or send to the address above from any wallet that supports W… addresses.");
+    const access = await wallet.requestAccess();
+    if (access.error || !access.address) throw new Error(access.error?.message || "the wallet did not share an address");
+    message = { text: "Preparing the payment…", kind: "" }; last = ""; refresh();
+    const post = (url, body) => api(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const built = await post(`/api/public/invoices/${id}/payment-tx`, { from: access.address });
+    message = { text: `Approve ${built.amount} in your wallet…`, kind: "" }; last = ""; refresh();
+    const signed = await wallet.signTransaction(built.unsignedXdr, { networkPassphrase: built.networkPassphrase, address: access.address });
+    if (signed.error || !signed.signedTxXdr) throw new Error(signed.error?.message || "the wallet did not sign the payment");
+    const sent = await post(`/api/public/invoices/${id}/payment-tx/submit`, { signedXdr: signed.signedTxXdr });
+    message = { text: `Sent ${sent.amount}. Waiting for the network event…`, kind: "ok" };
+  } catch (err) {
+    message = { text: `Wallet payment failed: ${err.message}`, kind: "err" };
+  } finally {
+    paying = false; last = ""; refresh();
+  }
+};
+
+const FIAT_SIGN = { USD: "$", EUR: "€" };
+const countdown = (iso) => {
+  const s = Math.max(0, Math.floor((Date.parse(iso) - Date.now()) / 1000));
+  return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
 const render = (inv) => {
   const card = document.getElementById("card");
   document.title = `${inv.expectedAmount} ${inv.asset} — ${inv.orderRef} — W-Pay`;
@@ -113,9 +146,11 @@ const render = (inv) => {
     catch { window.prompt("Copy address", inv.wAddress); }
     setTimeout(() => { copy.textContent = "Copy address"; }, 1200);
   });
-  const buttons = el("div", { className: "row" }, copy);
+  const walletBtn = el("button", { type: "button", disabled: paying, textContent: paying ? "Working…" : "Pay with your wallet" });
+  walletBtn.addEventListener("click", payWallet);
+  const buttons = el("div", { className: "row" }, walletBtn, copy);
   if (inv.testPayAvailable && !closed) {
-    const b = el("button", { type: "button", disabled: paying, textContent: paying ? "Paying…" : `Pay ${inv.remainingAmount} ${inv.asset} (test wallet)` });
+    const b = el("button", { className: "ghost", type: "button", disabled: paying, textContent: `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
     b.addEventListener("click", payTest);
     buttons.append(b);
   }
@@ -133,7 +168,12 @@ const render = (inv) => {
         inv.merchantName ? el("div", { className: "merchant", textContent: inv.merchantName }) : null,
         el("div", { className: "order", textContent: inv.orderRef })),
       el("span", { className: `badge ${inv.expired ? "PENDING" : inv.status}`, textContent: inv.expired ? "EXPIRED" : inv.status })),
-    el("div", { className: "amount" }, inv.expectedAmount, el("small", { textContent: inv.asset })),
+    inv.fiat
+      ? el("div", {},
+          el("div", { className: "amount" }, `${FIAT_SIGN[inv.fiat.currency] || ""}${inv.fiat.amount}`, el("small", { textContent: inv.fiat.currency })),
+          el("div", { className: "note", textContent: `= ${inv.expectedAmount} ${inv.asset} at ${Number(inv.fiat.rate)} ${inv.fiat.currency} per ${inv.asset}${!closed && inv.expiresAt ? ` · price held for ${countdown(inv.expiresAt)}` : ""}` }))
+      : el("div", { className: "amount" }, inv.expectedAmount, el("small", { textContent: inv.asset })),
+    !inv.fiat && !closed && inv.expiresAt ? el("div", { className: "note", textContent: `Pay within ${countdown(inv.expiresAt)}` }) : null,
     settled
       ? el("div", { className: "done" }, el("div", { className: "tick", textContent: "✓" }),
           el("div", { textContent: inv.status === "OVERPAID"
@@ -157,14 +197,14 @@ const render = (inv) => {
 const refresh = async () => {
   try {
     const inv = await api(`/api/public/invoices/${id}`);
-    const key = JSON.stringify([inv, paying, message]);
+    const key = JSON.stringify([inv, paying, message, inv.expiresAt ? Math.floor(Date.now() / 1000) : 0]);
     if (key !== last) { last = key; render(inv); }
   } catch (err) {
     document.getElementById("card").replaceChildren(el("div", { className: "msg err", textContent: `Could not load this invoice: ${err.message}` }));
   }
 };
 refresh();
-setInterval(refresh, 2500);
+setInterval(refresh, 1000);
 </script>
 </body>
 </html>

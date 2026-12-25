@@ -43,7 +43,47 @@ Both solve the same problem today in one of two ways, and both hurt:
 4. **Signed webhooks** when an invoice becomes `UNDERPAID`, `PAID` or `OVERPAID`, and when it is paid out.
 5. **Payouts**: `POST /api/invoices/:id/settle` moves what the invoice received from the treasury to the
    merchant's payout address — or set `AUTO_SETTLE=true` and it happens the moment an invoice is paid.
-6. **Automatic refunds**, **split payouts** and **pay-per-request** — the next section.
+6. **Prices in USD or EUR.** Send `fiatAmount: "12.50", fiatCurrency: "USD"` instead of an asset amount; the
+   invoice is converted at the current rate, rounded up to the stroop, and the rate is held until the invoice
+   expires (15 minutes unless you say otherwise). The checkout shows both figures and a countdown.
+7. **A "Pay with your wallet" button** on the checkout, and **a one-line button for your own site**
+   (`embed.js`) — see [Getting paid from real wallets](#getting-paid-from-real-wallets).
+8. **A CSV export** of invoices, payments, refunds and payouts for bookkeeping (`GET /api/export/invoices.csv`,
+   or the button on the dashboard).
+9. **Automatic refunds**, **split payouts** and **pay-per-request** — the section after next.
+
+## Getting paid from real wallets
+
+`W...` addresses are new, and not every wallet's Send screen accepts one yet. A checkout that only shows an
+address would turn those customers away, so there are two ways to pay every invoice:
+
+| Way to pay | Works with | How |
+| --- | --- | --- |
+| Send to the `W...` address (QR / copy) | Wallets whose Send screen accepts muxed contract addresses | The customer scans or pastes; nothing else to type |
+| **Pay with your wallet** button | Any browser wallet that can sign a contract call (the page uses the Freighter / Varial API) | The server prepares the token transfer to the invoice address, the wallet shows and signs it, the server relays it |
+
+The second path never gives the server the customer's key, and the relay only accepts one thing: a single
+token `transfer` of this invoice's asset to this invoice's address. Anything else is refused before it
+reaches the network (`inspectTransferXdr` in `src/stellar.ts`). Either way the invoice changes only when the
+on-chain event is seen, exactly as before.
+
+Status of wallet support, as far as public sources show (not tested here): Freighter's release notes list
+"send to muxed contract (W) addresses" from extension 5.52.0 and in the mobile app; exchanges generally
+cannot withdraw to a `W...` address yet. The button was tested on testnet with a locally signed transaction
+standing in for the wallet popup, and in a browser with no wallet installed (it says so and falls back to
+the address). It has not been clicked through with a real wallet extension.
+
+**On your own site.** Create the invoice from your server, then put one tag where the button should be:
+
+```html
+<script src="https://YOUR-W-PAY-HOST/embed.js" data-invoice="INVOICE_ID" data-label="Pay with Stellar"></script>
+<script>
+  addEventListener("wpay:paid", (e) => showThanks(e.detail.invoice)); // UI hint only
+</script>
+```
+
+It opens the hosted checkout in a small window and tells your page when the payment lands. Ship the order
+from the signed webhook, not from the browser event. `/example-shop.html?invoice=<id>` is a working example.
 
 ## What the address-per-invoice design makes possible
 
@@ -109,6 +149,7 @@ the browser. The response shape is this project's own, in the spirit of x402 but
 | Late payment to an expired invoice, refunded | [`17ba0dc0…f2f426cb`](https://stellar.expert/explorer/testnet/tx/17ba0dc01186bb1cffea78a9e98a1efeabe7c737af00c0575580cf67f2f426cb) |
 | USDC sent to an XLM invoice, refunded in USDC | [`94856195…9693df58`](https://stellar.expert/explorer/testnet/tx/94856195cf82b72545adf0237a74376af77f7e1673ea50fa736cbb879693df58) |
 | One payout to three parties: merchant 1.75, seller 0.2, platform 0.05 XLM | [`2530aefc…8fc92fa9`](https://stellar.expert/explorer/testnet/tx/2530aefc312be432a190619bc1647fa2d8584877f34b5bfdf24fd5758fc92fa9) |
+| Invoice priced at 0.25 USD (2.0675169 XLM at the live rate), paid by a wallet-signed transaction relayed by the server | [`2aed3de5…386351ff`](https://stellar.expert/explorer/testnet/tx/2aed3de5d5d303acbb71017c59c412c3911100ce2d655d80265c2070386351ff) |
 | Pay-per-request: an agent's 0.05 XLM payment that unlocked a 200 | [`28474837…325848dc`](https://stellar.expert/explorer/testnet/tx/284748379b9e01f4ec030859a787ab30e770a1a5c3d8083de4fcfd2b325848dc) |
 
 Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
@@ -214,16 +255,20 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 | --- | --- | --- | --- |
 | `POST` | `/api/merchants` | – | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) |
 | `GET` | `/api/merchants/me` | key | the merchant behind the key |
-| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount, webhookUrl?, expiresInMinutes?, splits? }` → invoice with `wAddress`, `checkoutPath` |
+| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount \| (fiatAmount, fiatCurrency?), webhookUrl?, expiresInMinutes?, splits? }` → invoice with `wAddress`, `checkoutPath` |
 | `GET` | `/api/invoices?limit=` | key | invoices with status, received / settled amounts, payments and payouts |
 | `GET` | `/api/invoices/:id` | key | one invoice |
 | `POST` | `/api/invoices/:id/settle` | key | pay out everything received and not yet settled → `{ amount, to, txHash }` |
+| `GET` | `/api/export/invoices.csv` | key | bookkeeping export: one row per invoice with amounts, fiat price and rate, payer, payment and payout transactions |
 | `GET` | `/api/refunds?limit=` | key | refunds on your invoices, plus refunds of deposits that matched no invoice |
 | `GET` | `/api/paywall/premium` | – | pay-per-request demo: 402 with a one-time address, 200 once paid (`X-Payment-Invoice`) |
 | `GET` | `/api/deliveries?limit=` | key | webhook attempts, payloads, signatures |
 | `GET` | `/api/events?limit=` | key | payments to your invoices, plus transfers nobody could be credited for and why |
 | `GET` | `/pay/:id` | – | hosted checkout page |
 | `GET` | `/api/public/invoices/:id` | – | what the checkout page shows (no merchant account data) |
+| `POST` | `/api/public/invoices/:id/payment-tx` | – | `{ from, amount? }` → unsigned transfer from the customer's account to the invoice address, for their wallet to sign |
+| `POST` | `/api/public/invoices/:id/payment-tx/submit` | – | `{ signedXdr }` → relays it, only if it is exactly that transfer |
+| `GET` | `/embed.js` | – | the button for a merchant's own site |
 | `GET` | `/api/public/invoices/:id/qr.svg` | – | QR code of the `W...` address |
 | `GET` | `/api/decode/:wAddress` | – | strict validate + decode → `{ contractId, muxedId }` |
 | `GET` | `/api/config` | – | treasury, supported assets, poller status |
@@ -285,6 +330,9 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - Payouts and refunds are real treasury contract calls; merchant isolation is enforced on every keyed endpoint.
 - Refunds (overpayment, unknown id, wrong asset, expired), a three-party split payout and the 402 flow were
   each run on testnet, with recipient balances checked to the stroop.
+- Fiat prices come from a live public price feed (CoinGecko's simple-price endpoint by default) at the moment
+  the invoice is created. If the feed cannot be reached the invoice is refused with `503 RATE_UNAVAILABLE`;
+  a stale price is never used. A fiat-priced invoice paid through the wallet path was run on testnet.
 
 **Testnet-demo-only**
 
@@ -297,6 +345,9 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
   wallet: single admin key, no TTL extension, no tests. In production, set `TREASURY_CONTRACT_ID` to a
   treasury / smart-wallet contract you control.
 - `DEMO_PAYER_SECRET` is a throwaway friendbot key stored in plaintext `.env`. `pay-test` exists for judges.
+- The fiat price is one feed with no second source and no spread; the merchant carries the price movement
+  between payment and payout. A production service would quote from its own liquidity or settle in USDC.
+- The wallet button has not been used with a real wallet extension (see above).
 - `/api/demo-webhook` is a convenience receiver so the dashboard shows a signed delivery out of the box.
 
 **Not built (by design or by time)**
@@ -328,8 +379,9 @@ npm run demo:e2e    # real testnet round trip
 ```
 
 `npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
-the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, public checkout, QR, the 402
-flow), refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
+the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
+public checkout, QR, the 402 flow), the wallet-payment relay (what it accepts and the six shapes it
+refuses), fiat-to-stroop conversion, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
@@ -354,12 +406,15 @@ src/poller.ts    getEvents cursor loop + to_muxed_id matcher
 src/webhook.ts   HMAC-SHA256 dispatcher + delivery log
 src/settlement.ts  payouts from the treasury to merchants, split maths
 src/refund.ts    automatic refunds back to the payer
-src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer
+src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer, wallet-signed payment build/inspect/relay
+src/rates.ts     fiat prices and fiat → stroop conversion
 src/db.ts        SQLite schema: merchants, invoices, events, deliveries, settlements, sync_state
 src/config.ts    env validation (zod) + JSON logger
 public/index.html  merchant dashboard (no build step)
 public/pay.html    hosted checkout page
 public/paywall.html  pay-per-request demo
+public/embed.js    pay button for a merchant's own site
+public/example-shop.html  a page using it
 scripts/setup.ts   .env bootstrap (friendbot payer, treasury address)
 scripts/demo.ts    end-to-end CLI demo
 scripts/fund-usdc.ts  give the demo payer testnet USDC

@@ -1,5 +1,6 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
+import { FIAT_CURRENCIES, type FiatCurrency } from "../rates";
 import { isValidPayoutAddress, toStroops } from "../stellar";
 
 /** A positive decimal amount, parsed to stroops (bigint). */
@@ -35,7 +36,24 @@ export const createInvoiceSchema = z.object({
     .string()
     .refine((v) => StrKey.isValidContract(v), "must be a valid C... contract strkey")
     .optional(),
-  expectedAmount: amountSchema,
+  // Give either the amount in the asset, or a fiat price that is converted at the current rate.
+  expectedAmount: amountSchema.optional(),
+  fiatAmount: z
+    .union([
+      z.string(),
+      z
+        .number()
+        .positive()
+        .transform((n) => n.toFixed(2)),
+    ])
+    .refine((v) => /^\d{1,12}(\.\d{1,6})?$/.test(v.trim()) && Number(v) > 0, "must be a positive decimal amount")
+    .optional(),
+  fiatCurrency: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .refine((v): v is FiatCurrency => (FIAT_CURRENCIES as readonly string[]).includes(v), `must be one of ${FIAT_CURRENCIES.join(", ")}`)
+    .optional(),
   webhookUrl: z
     .url({ protocol: /^https?$/ })
     .max(2000)
@@ -62,3 +80,12 @@ export const createInvoiceSchema = z.object({
 
 export const payTestSchema = z.object({ amount: amountSchema.optional() });
 export const limitSchema = z.coerce.number().int().min(1).max(200).default(50);
+
+export const buildPaymentSchema = z.object({
+  from: z
+    .string()
+    .trim()
+    .refine((v) => StrKey.isValidEd25519PublicKey(v), "must be a G... account address"),
+  amount: amountSchema.optional(),
+});
+export const submitPaymentSchema = z.object({ signedXdr: z.string().min(1).max(20_000) });

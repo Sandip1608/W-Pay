@@ -66,6 +66,12 @@ Manual checks worth repeating after touching the poller:
     refunds are subtracted from what a payout may send.
 11. Never refund or pay out in a token contract that is neither a configured asset nor the invoice's own asset.
 12. One paywall payment buys one response: `consumeAccess` must succeed before the resource is returned.
+13. The payment relay (`/payment-tx/submit`) submits a transaction only after `inspectTransferXdr` confirms it
+    is one `transfer` to this invoice's `W...` address in this invoice's asset. Never relay arbitrary XDR, and
+    never mark an invoice from the relay's result: only the poller does that (rule 3).
+14. A fiat-priced invoice stores the fiat amount, currency and the rate it was converted at, always has an
+    expiry, and is refused when no current rate is available. Conversion rounds up and uses integers only.
+15. Only `GET /api/public/*` is readable cross-origin. Keyed endpoints never send CORS headers.
 
 ## Out of scope (do not add)
 

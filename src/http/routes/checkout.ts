@@ -2,23 +2,38 @@ import type { Router } from "express";
 import QRCode from "qrcode";
 import { log } from "../../config";
 import type { InvoiceRow } from "../../db";
-import { decodeWAddress, fromStroops, StellarError, submitSacTransfer } from "../../stellar";
+import {
+  buildSacTransferXdr,
+  decodeWAddress,
+  fromStroops,
+  inspectTransferXdr,
+  StellarError,
+  submitSacTransfer,
+  submitSignedXdr,
+} from "../../stellar";
 import { type AppContext, EXPLORER_TX } from "../context";
 import { ApiError, parse } from "../errors";
-import { payTestSchema } from "../schemas";
+import { buildPaymentSchema, payTestSchema, submitPaymentSchema } from "../schemas";
 
 /**
  * Unauthenticated endpoints behind the hosted checkout page. The invoice id is an unguessable UUID,
  * and nothing about the merchant beyond its name is exposed.
  */
 export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, refunder, payerPublicKey, invoiceDto } = ctx;
+  const { config, db, refunder, payerPublicKey, invoiceDto, isExpired } = ctx;
 
   const publicInvoice = (id: string | undefined): InvoiceRow => {
     const invoice = id ? db.getInvoice(id) : undefined;
     if (!invoice) throw new ApiError(404, "INVOICE_NOT_FOUND", "invoice not found");
     return invoice;
   };
+
+  // The embeddable button reads invoice status from the merchant's own site, so these read-only
+  // views are open to other origins. Nothing here needs or accepts credentials.
+  app.use("/api/public", (req, res, next) => {
+    if (req.method === "GET") res.set("access-control-allow-origin", "*");
+    next();
+  });
 
   app.get("/api/public/invoices/:id", (req, res) => {
     const invoice = publicInvoice(req.params.id);
@@ -43,6 +58,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
         asset: r.asset,
         explorerUrl: r.explorerUrl,
       })),
+      fiat: dto.fiat,
       expiresAt: dto.expiresAt,
       expired: dto.expired,
       autoRefund: refunder.enabled,
@@ -101,6 +117,68 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
       res.json({ ...tx, amount: fromStroops(stroops), to: invoice.w_address, explorerUrl: `${EXPLORER_TX}${tx.txHash}` });
     } catch (err) {
       if (err instanceof StellarError) throw new ApiError(502, err.code, err.message, err.details);
+      throw err;
+    }
+  });
+
+  /* ── pay from the customer's own wallet ──
+   * The server prepares the transfer; the wallet signs it in the browser; the server relays it.
+   * It works with any wallet that can sign a contract call, including ones whose own "send"
+   * screen does not accept W... addresses yet. The payer's key never leaves their wallet. */
+
+  app.post("/api/public/invoices/:id/payment-tx", async (req, res) => {
+    const invoice = publicInvoice(req.params.id);
+    const body = parse(buildPaymentSchema, req.body);
+    if (isExpired(invoice)) throw new ApiError(409, "INVOICE_EXPIRED", "this invoice has expired; ask the merchant for a new one");
+    const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
+    const stroops = body.amount ?? remaining;
+    if (stroops <= 0n) throw new ApiError(409, "ALREADY_PAID", "invoice is fully paid");
+    try {
+      const unsignedXdr = await buildSacTransferXdr({
+        rpcUrl: config.STELLAR_RPC_URL,
+        networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
+        from: body.from,
+        assetContractId: invoice.asset_contract_id,
+        toWAddress: invoice.w_address,
+        stroops,
+      });
+      res.json({ unsignedXdr, networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE, amount: fromStroops(stroops), to: invoice.w_address });
+    } catch (err) {
+      if (err instanceof StellarError)
+        throw new ApiError(
+          err.code === "PAYER_NOT_FOUND" || err.code === "SIMULATION_FAILED" ? 422 : 502,
+          err.code,
+          err.message,
+          err.details,
+        );
+      throw err;
+    }
+  });
+
+  app.post("/api/public/invoices/:id/payment-tx/submit", async (req, res) => {
+    const invoice = publicInvoice(req.params.id);
+    const { signedXdr } = parse(submitPaymentSchema, req.body);
+    try {
+      // Relay only what this endpoint is for: one transfer of this invoice's asset to this invoice's address.
+      const tx = inspectTransferXdr(signedXdr, config.STELLAR_NETWORK_PASSPHRASE);
+      if (tx.toWAddress !== invoice.w_address || tx.assetContractId !== invoice.asset_contract_id) {
+        throw new ApiError(400, "UNSUPPORTED_TRANSACTION", "this transaction does not pay this invoice");
+      }
+      const sent = await submitSignedXdr(
+        { rpcUrl: config.STELLAR_RPC_URL, networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE },
+        signedXdr,
+      );
+      log("info", "wallet payment relayed", { invoiceId: invoice.id, from: tx.from, ...sent });
+      // As with pay-test, the invoice changes only when the poller sees the on-chain event.
+      res.json({ ...sent, from: tx.from, amount: fromStroops(tx.stroops), explorerUrl: `${EXPLORER_TX}${sent.txHash}` });
+    } catch (err) {
+      if (err instanceof StellarError)
+        throw new ApiError(
+          err.code === "UNSUPPORTED_TRANSACTION" || err.code === "NOT_SIGNED" ? 400 : 502,
+          err.code,
+          err.message,
+          err.details,
+        );
       throw err;
     }
   });

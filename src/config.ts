@@ -47,6 +47,15 @@ const envSchema = z.object({
     .refine((v) => v === undefined || StrKey.isValidEd25519PublicKey(v) || StrKey.isValidContract(v), "must be a G... or C... address"),
   // Pay-per-request demo: price (XLM) of one response from /api/paywall/premium.
   PAYWALL_PRICE: z.string().default("0.05"),
+  // Fiat pricing: a CoinGecko-compatible "simple price" endpoint, or fixed prices as JSON
+  // ({"XLM":{"USD":0.12,"EUR":0.11}}) that replace the feed when set.
+  PRICE_API_URL: z.url().default("https://api.coingecko.com/api/v3/simple/price"),
+  PRICE_STATIC: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined)),
+  // How long a fiat-priced invoice keeps its exchange rate when no expiry is given.
+  FIAT_RATE_LOCK_MINUTES: z.coerce.number().positive().default(15),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

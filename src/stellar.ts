@@ -1,4 +1,16 @@
-import { Address, BASE_FEE, Contract, hash, Keypair, nativeToScVal, rpc, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import {
+  Address,
+  BASE_FEE,
+  Contract,
+  hash,
+  Keypair,
+  nativeToScVal,
+  rpc,
+  StrKey,
+  scValToNative,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
 
 export const UINT64_MAX = (1n << 64n) - 1n;
 /** Stellar Asset Contracts always use 7 decimals. */
@@ -233,4 +245,96 @@ export const submitTreasuryPayout = async (p: PayoutParams): Promise<TxResult> =
     ),
     "treasury payout (is the treasury deployed, is this key its admin, can every recipient hold the asset?)",
   );
+};
+
+/* ───────────────────────── payments signed by the payer's own wallet ───────────────────────── */
+
+/**
+ * Builds the SAC `transfer(from, to: W..., amount)` for a payer and returns it simulated and ready
+ * to sign, as base64 XDR. The server never sees the payer's key: a wallet signs this and hands it back.
+ */
+export const buildSacTransferXdr = async (
+  p: NetworkParams & { from: string; assetContractId: string; toWAddress: string; stroops: bigint },
+): Promise<string> => {
+  if (!StrKey.isValidEd25519PublicKey(p.from)) throw new StellarError("INVALID_PAYER", "payer must be a G... account address");
+  if (!isValidWAddress(p.toWAddress))
+    throw new StellarError("INVALID_W_ADDRESS", "destination must be a valid W... muxed contract address");
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "transfer amount must be positive");
+  const server = new rpc.Server(p.rpcUrl, { timeout: 20_000, allowHttp: p.rpcUrl.startsWith("http://") });
+  const account = await server.getAccount(p.from).catch((err: unknown) => {
+    throw new StellarError("PAYER_NOT_FOUND", `account ${p.from} does not exist on this network`, String(err));
+  });
+  const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: p.networkPassphrase })
+    .addOperation(
+      new Contract(p.assetContractId).call(
+        "transfer",
+        new Address(p.from).toScVal(),
+        new Address(p.toWAddress).toScVal(),
+        nativeToScVal(p.stroops, { type: "i128" }),
+      ),
+    )
+    .setTimeout(300) // time for a person to read and approve it in their wallet
+    .build();
+  const prepared = await server.prepareTransaction(tx).catch((err: unknown) => {
+    throw new StellarError(
+      "SIMULATION_FAILED",
+      "payment simulation failed (insufficient balance, or no trustline for this asset?)",
+      String(err),
+    );
+  });
+  return prepared.toXDR();
+};
+
+export interface InspectedTransfer {
+  from: string;
+  assetContractId: string;
+  toWAddress: string;
+  stroops: bigint;
+}
+
+/**
+ * Reads a transaction and returns its details only if it is exactly one SAC-style
+ * `transfer(from, to: W..., amount)` call. Used before relaying a wallet-signed transaction, so the
+ * relay cannot be used to submit anything else.
+ */
+export const inspectTransferXdr = (txXdr: string, networkPassphrase: string): InspectedTransfer => {
+  const bad = (why: string): never => {
+    throw new StellarError("UNSUPPORTED_TRANSACTION", `only a single token transfer to an invoice address can be submitted here (${why})`);
+  };
+  let tx: ReturnType<typeof TransactionBuilder.fromXDR>;
+  try {
+    tx = TransactionBuilder.fromXDR(txXdr, networkPassphrase);
+  } catch {
+    return bad("not a transaction for this network");
+  }
+  if ("innerTransaction" in tx) return bad("fee-bump transactions are not accepted");
+  const [op, ...rest] = tx.operations;
+  if (!op || rest.length > 0 || op.type !== "invokeHostFunction") return bad("expected exactly one contract call");
+  if (op.func.type !== "hostFunctionTypeInvokeContract") return bad("not a contract call");
+  const call = op.func.invokeContract;
+  const args = call.args;
+  const [fromVal, toVal, amountVal] = args;
+  if (call.functionName.toString() !== "transfer" || args.length !== 3 || !fromVal || !toVal || !amountVal) return bad("not a transfer");
+  const from: unknown = scValToNative(fromVal);
+  const to: unknown = scValToNative(toVal);
+  const amount: unknown = scValToNative(amountVal);
+  if (typeof from !== "string" || typeof to !== "string" || typeof amount !== "bigint") return bad("unexpected argument types");
+  if (!isValidWAddress(to)) return bad("destination is not a W... address");
+  return { from, assetContractId: Address.fromScAddress(call.contractAddress).toString(), toWAddress: to, stroops: amount };
+};
+
+/** Submits a transaction that was already signed elsewhere and waits for it to be included. */
+export const submitSignedXdr = async (net: NetworkParams, signedXdr: string): Promise<{ txHash: string; ledger: number }> => {
+  const server = new rpc.Server(net.rpcUrl, { timeout: 20_000, allowHttp: net.rpcUrl.startsWith("http://") });
+  const tx = TransactionBuilder.fromXDR(signedXdr, net.networkPassphrase);
+  if (tx.signatures.length === 0) throw new StellarError("NOT_SIGNED", "the transaction has no signature");
+  const sent = await server.sendTransaction(tx);
+  if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
+    throw new StellarError("SUBMIT_FAILED", `RPC rejected the transaction (${sent.status})`, { hash: sent.hash });
+  }
+  const result = await server.pollTransaction(sent.hash, { attempts: 30 });
+  if (result.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+    throw new StellarError("TX_FAILED", `transaction ${sent.hash} finished with status ${result.status}`, { hash: sent.hash });
+  }
+  return { txHash: sent.hash, ledger: result.ledger };
 };

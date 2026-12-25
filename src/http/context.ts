@@ -4,6 +4,7 @@ import type { Request } from "express";
 import type { Config } from "../config";
 import { type EventRow, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
 import { createPoller } from "../poller";
+import { createRateProvider } from "../rates";
 import { createRefunder, overpaymentRefundStroops } from "../refund";
 import { createSettler, parseSplits, settledStroops } from "../settlement";
 import { fromStroops } from "../stellar";
@@ -66,6 +67,7 @@ export const createContext = (config: Config) => {
     settledAmount: fromStroops(settledStroops(settlements.filter((s) => s.status === "SENT"))),
     unsettledAmount: fromStroops(BigInt(row.received_amount) - overpaymentRefundStroops(refunds) - settledStroops(settlements)),
     refundedAmount: fromStroops(refunds.filter((r) => r.status === "SENT").reduce((sum, r) => sum + BigInt(r.amount), 0n)),
+    fiat: row.fiat_amount ? { amount: row.fiat_amount, currency: row.fiat_currency, rate: row.fiat_rate } : null,
     expiresAt: row.expires_at,
     expired: isExpired(row),
     splits: parseSplits(row.splits),
@@ -136,7 +138,10 @@ export const createContext = (config: Config) => {
     return invoice;
   };
 
+  const rates = createRateProvider(config);
+
   return {
+    rates,
     config,
     db,
     webhooks,

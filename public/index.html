@@ -137,7 +137,8 @@
       <h2>New invoice</h2>
       <form id="form">
         <label>Order ref<input name="orderRef" required maxlength="120" autocomplete="off"></label>
-        <label>Expected amount<input name="expectedAmount" required inputmode="decimal" value="1.5" autocomplete="off"></label>
+        <label>Amount<input name="amount" required inputmode="decimal" value="1.5" autocomplete="off"></label>
+        <label>Priced in<select name="pricedIn"><option value="">the asset itself</option><option value="USD">USD (converted at the live rate)</option><option value="EUR">EUR (converted at the live rate)</option></select></label>
         <label>Asset<select name="asset" required></select></label>
         <label>Expires in minutes (optional)<input name="expiresInMinutes" inputmode="decimal" placeholder="never" autocomplete="off"></label>
         <label>Split with address (optional)<input class="mono" name="splitTo" placeholder="G… or C…" spellcheck="false" autocomplete="off"></label>
@@ -162,7 +163,7 @@
   </div>
 
   <section>
-    <h2>Invoices</h2>
+    <h2>Invoices <button class="icon" id="csvBtn" type="button" style="margin-left:8px;text-transform:none;letter-spacing:0">Download CSV</button></h2>
     <div class="scroll">
       <table>
         <thead><tr><th>Order ref</th><th>W… address</th><th>Received / expected</th><th>Status</th><th>Payments</th><th>Payout</th><th></th></tr></thead>
@@ -304,7 +305,7 @@ const renderInvoices = (invoices) => {
     return el("tr", {},
       el("td", { textContent: inv.orderRef }),
       el("td", {}, el("span", { className: "addr" }, el("span", { className: "mono", textContent: short(inv.wAddress, 8, 8), title: inv.wAddress }), copyBtn(inv.wAddress))),
-      el("td", { className: "num", textContent: `${inv.receivedAmount} / ${inv.expectedAmount} ${inv.asset}` }),
+      el("td", { className: "num" }, `${inv.receivedAmount} / ${inv.expectedAmount} ${inv.asset}`, inv.fiat ? el("div", { className: "muted", style: "font-size:12px", textContent: `${inv.fiat.amount} ${inv.fiat.currency} @ ${Number(inv.fiat.rate)}` }) : null),
       el("td", {}, el("span", { className: `badge ${inv.status}`, textContent: inv.status }), inv.expired ? el("div", { className: "muted", style: "font-size:12px", textContent: "expired" }) : null),
       el("td", {}, inv.payments.length ? txs : el("span", { className: "muted", textContent: "—" })),
       el("td", {}, payout.childNodes.length ? payout : el("span", { className: "muted", textContent: "—" })),
@@ -394,8 +395,8 @@ $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.currentTarget;
   const data = Object.fromEntries(new FormData(f));
-  const { splitTo, splitPct, expiresInMinutes, ...rest } = data;
-  const body = { ...rest };
+  const { splitTo, splitPct, expiresInMinutes, amount, pricedIn, ...rest } = data;
+  const body = { ...rest, ...(pricedIn ? { fiatAmount: String(amount), fiatCurrency: pricedIn } : { expectedAmount: String(amount) }) };
   if (String(expiresInMinutes).trim()) body.expiresInMinutes = Number(expiresInMinutes);
   if (String(splitTo).trim()) body.splits = [{ to: String(splitTo).trim(), bps: Math.round(Number(splitPct || 0) * 100), label: "partner" }];
   try {
@@ -432,6 +433,13 @@ $("signupForm").addEventListener("submit", async (e) => {
   } catch (err) {
     setMsg($("signupMsg"), err.message, "err");
   }
+});
+$("csvBtn").addEventListener("click", async () => {
+  const res = await fetch("/api/export/invoices.csv", { headers: { authorization: `Bearer ${apiKey}` } });
+  if (!res.ok) return setMsg($("payMsg"), "CSV export failed", "err");
+  const a = el("a", { href: URL.createObjectURL(await res.blob()), download: "w-pay-invoices.csv" });
+  a.click();
+  URL.revokeObjectURL(a.href);
 });
 $("signOut").addEventListener("click", () => {
   apiKey = null; merchant = null;
