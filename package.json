@@ -11,6 +11,7 @@
     "demo:e2e": "tsx scripts/setup.ts && tsx scripts/demo.ts",
     "treasury": "tsx scripts/treasury.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
+    "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "engines": { "node": ">=20" },

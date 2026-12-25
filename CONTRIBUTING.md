@@ -19,9 +19,10 @@ file to reset.
 
 ## Test / verify
 
-There is no unit-test suite. Verification is against real testnet:
+Unit tests run offline; the end-to-end check is against real testnet:
 
 ```bash
+npm test            # node:test via tsx; poller runs against a local fake RPC
 npm run typecheck   # tsc --noEmit, strict — must be clean
 npm run demo:e2e    # creates invoice → real SAC transfer to W... → waits for PAID → checks webhook HMAC
 ```

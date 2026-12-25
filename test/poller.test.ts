@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import http from "node:http";
+import { after, before, test } from "node:test";
+import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { loadConfig } from "../src/config";
+import { openDb } from "../src/db";
+import { computeStatus, createPoller, cursorLedger } from "../src/poller";
+import { encodeWAddress } from "../src/stellar";
+import { createWebhookDispatcher, verifySignature } from "../src/webhook";
+
+process.env.LOG_SILENT = "1";
+
+test("computeStatus follows the received/expected rules", () => {
+  assert.equal(computeStatus(0n, 10n), "PENDING");
+  assert.equal(computeStatus(1n, 10n), "UNDERPAID");
+  assert.equal(computeStatus(9n, 10n), "UNDERPAID");
+  assert.equal(computeStatus(10n, 10n), "PAID");
+  assert.equal(computeStatus(11n, 10n), "OVERPAID");
+});
+
+test("cursorLedger reads the ledger from the high 32 bits of the TOID", () => {
+  assert.equal(cursorLedger(`${(6432820n << 32n).toString()}-0`), 6432820);
+  assert.equal(cursorLedger("0027628863190204415-4294967295"), 6432845);
+  assert.equal(cursorLedger("garbage"), undefined);
+  assert.equal(cursorLedger(""), undefined);
+});
+
+/* ── poller against a fake RPC that serves the same page of events on every call ── */
+
+const randomContract = (): string => StrKey.encodeContract(crypto.randomBytes(32));
+const TREASURY = randomContract();
+const ASSET = randomContract();
+const OTHER_ASSET = randomContract();
+const PAYER = Keypair.random().publicKey();
+const SECRET = "test-secret";
+const LEDGER = 1000;
+
+const b64 = (v: xdr.ScVal): string => v.toXDR("base64");
+const muxedData = (amount: bigint, id: bigint): xdr.ScVal =>
+  nativeToScVal({ amount, to_muxed_id: id }, { type: { amount: ["symbol", "i128"], to_muxed_id: ["symbol", "u64"] } });
+
+let seq = 0;
+const transferEvent = (opts: { contract?: string; to?: string; value: xdr.ScVal }) => {
+  const n = seq++;
+  return {
+    type: "contract",
+    ledger: LEDGER,
+    ledgerClosedAt: "2026-12-25T00:00:00Z",
+    contractId: opts.contract ?? ASSET,
+    id: `${((BigInt(LEDGER) << 32n) + BigInt(n)).toString().padStart(19, "0")}-0000000000`,
+    pagingToken: `${((BigInt(LEDGER) << 32n) + BigInt(n)).toString().padStart(19, "0")}-0000000000`,
+    operationIndex: 0,
+    transactionIndex: n,
+    inSuccessfulContractCall: true,
+    txHash: crypto.randomBytes(32).toString("hex"),
+    topic: [
+      b64(nativeToScVal("transfer", { type: "symbol" })),
+      b64(new Address(PAYER).toScVal()),
+      b64(new Address(opts.to ?? TREASURY).toScVal()),
+      b64(nativeToScVal("native")),
+    ],
+    value: b64(opts.value),
+  };
+};
+
+const ids = { paid: 11n, under: 22n, over: 33n, split: 44n, wrongAsset: 55n, ghost: 999n };
+const events = [
+  transferEvent({ value: muxedData(100n, ids.paid) }),
+  transferEvent({ value: muxedData(40n, ids.under) }),
+  transferEvent({ value: muxedData(150n, ids.over) }),
+  transferEvent({ value: muxedData(60n, ids.split) }),
+  transferEvent({ value: muxedData(40n, ids.split) }),
+  transferEvent({ contract: OTHER_ASSET, value: muxedData(100n, ids.wrongAsset) }), // look-alike token
+  transferEvent({ value: muxedData(100n, ids.ghost) }), // no such invoice
+  transferEvent({ value: nativeToScVal(100n, { type: "i128" }) }), // bare C..., no muxed id
+  transferEvent({ to: randomContract(), value: muxedData(100n, ids.paid) }), // someone else's treasury
+];
+
+let getEventsCalls = 0;
+const hooks: { valid: boolean; body: { invoice: { orderRef: string; status: string; previousStatus: string } } }[] = [];
+
+const rpcServer = http.createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => {
+    const raw = Buffer.concat(chunks);
+    if (req.url === "/hook") {
+      const header = req.headers["x-signature-256"];
+      hooks.push({ valid: verifySignature(SECRET, raw, typeof header === "string" ? header : undefined), body: JSON.parse(raw.toString()) });
+      res.writeHead(200).end("ok");
+      return;
+    }
+    const { id, method } = JSON.parse(raw.toString()) as { id: number; method: string };
+    let result: unknown;
+    if (method === "getHealth") result = { status: "healthy", latestLedger: LEDGER + 5, oldestLedger: 1, ledgerRetentionWindow: 100000 };
+    else if (method === "getEvents") {
+      getEventsCalls++;
+      result = { events, latestLedger: LEDGER + 5, cursor: `${((BigInt(LEDGER) << 32n) + 500n).toString().padStart(19, "0")}-0000000000` };
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+});
+
+const db = openDb(":memory:");
+let stop: () => Promise<void>;
+
+before(async () => {
+  await new Promise<void>((r) => rpcServer.listen(0, "127.0.0.1", r));
+  const addr = rpcServer.address();
+  const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+
+  const mk = (ref: string, id: bigint, expected: bigint, webhook = false): void => {
+    db.insertInvoice({
+      id: ref,
+      order_ref: ref,
+      asset_contract_id: ASSET,
+      expected_amount: expected.toString(),
+      muxed_id: id.toString(),
+      w_address: encodeWAddress(TREASURY, id),
+      webhook_url: webhook ? `${base}/hook` : null,
+    });
+  };
+  mk("paid", ids.paid, 100n, true);
+  mk("under", ids.under, 100n);
+  mk("over", ids.over, 100n);
+  mk("split", ids.split, 100n, true);
+  mk("wrongAsset", ids.wrongAsset, 100n);
+  mk("untouched", 77n, 100n);
+
+  const config = loadConfig({ STELLAR_RPC_URL: base, TREASURY_CONTRACT_ID: TREASURY, WEBHOOK_SECRET: SECRET, POLL_INTERVAL_MS: "1000", DB_PATH: ":memory:" });
+  const webhooks = createWebhookDispatcher(db, SECRET);
+  const poller = createPoller(db, config, webhooks);
+  poller.start();
+  // Let it poll at least twice: the second page is an exact replay of the first.
+  for (let i = 0; i < 80 && getEventsCalls < 2; i++) await new Promise((r) => setTimeout(r, 100));
+  await poller.stop();
+  await webhooks.idle();
+  stop = async () => {
+    await new Promise<void>((r) => rpcServer.close(() => r()));
+    db.close();
+  };
+});
+
+after(async () => stop());
+
+const invoice = (id: string) => {
+  const row = db.getInvoice(id);
+  assert.ok(row, id);
+  return { status: row.status, received: row.received_amount };
+};
+
+test("poller saw the same page more than once", () => assert.ok(getEventsCalls >= 2));
+
+test("matched transfers move invoices to the right status", () => {
+  assert.deepEqual(invoice("paid"), { status: "PAID", received: "100" });
+  assert.deepEqual(invoice("under"), { status: "UNDERPAID", received: "40" });
+  assert.deepEqual(invoice("over"), { status: "OVERPAID", received: "150" });
+});
+
+test("several payments to one invoice accumulate", () => {
+  assert.deepEqual(invoice("split"), { status: "PAID", received: "100" });
+  assert.equal(db.eventsForInvoices(["split"]).length, 2);
+});
+
+test("replayed events are deduplicated by event id", () => {
+  assert.equal(db.listEvents(100).length, 8); // 9 served, 1 not addressed to this treasury
+  assert.deepEqual(invoice("paid"), { status: "PAID", received: "100" });
+});
+
+test("a transfer event from a different token contract credits nothing", () => {
+  assert.deepEqual(invoice("wrongAsset"), { status: "PENDING", received: "0" });
+  assert.equal(db.listEvents(100).filter((e) => e.match === "ASSET_MISMATCH").length, 1);
+});
+
+test("unknown ids and bare C... transfers are stored but not credited", () => {
+  const all = db.listEvents(100);
+  assert.equal(all.filter((e) => e.match === "UNKNOWN_MUXED_ID").length, 1);
+  assert.equal(all.filter((e) => e.match === "NO_MUXED_ID").length, 1);
+  assert.ok(all.filter((e) => e.match !== "MATCHED").every((e) => e.invoice_id === null));
+  assert.deepEqual(invoice("untouched"), { status: "PENDING", received: "0" });
+});
+
+test("cursor is persisted after the page is applied", () => {
+  assert.equal(cursorLedger(db.getState("events_cursor") ?? ""), LEDGER);
+});
+
+test("one signed webhook per status change, none on replay", () => {
+  assert.ok(hooks.every((h) => h.valid));
+  const seen = hooks.map((h) => `${h.body.invoice.orderRef}:${h.body.invoice.previousStatus}->${h.body.invoice.status}`).sort();
+  assert.deepEqual(seen, ["paid:PENDING->PAID", "split:PENDING->UNDERPAID", "split:UNDERPAID->PAID"]);
+  assert.ok(db.listDeliveries(100).every((d) => d.status === "DELIVERED" && d.attempts === 1));
+});

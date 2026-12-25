@@ -15,6 +15,23 @@ npm install && npm run demo      # → http://127.0.0.1:3000
 That one command creates the SQLite DB, generates a `.env` (fresh friendbot-funded testnet payer + treasury
 address), and starts the API, the event poller and the dashboard. Nothing else to install or run.
 
+## Live on testnet
+
+| What | Value |
+| --- | --- |
+| Treasury contract | [`CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U`](https://stellar.expert/explorer/testnet/contract/CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U) |
+| Treasury wasm hash | `db382b2e0190051b492e65a4d0e032ddb39c305fb2c54a92fd894dbcc85bbeae` |
+| Deployer / admin / demo payer | `GC23QT6ZFYZB7I57VLKTAOGQABQS7KVKT54QVTXTTZWNKU2DURDVROQB` |
+| Asset (native XLM SAC) | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
+| Wasm upload tx | [`3d099519…0c48374f`](https://stellar.expert/explorer/testnet/tx/3d0995194e736abbdb2e7a4cb8279566ed3fa946788866895ac96bae0c48374f) |
+| Contract deploy tx | [`ecd258f7…b79c3996`](https://stellar.expert/explorer/testnet/tx/ecd258f76bdea6194fe3c38753b439e04ebeb65f85114bc762dd7c30b79c3996) |
+| Invoice payment to a `W...` address → `PAID` | [`63d853bc…85ffa204`](https://stellar.expert/explorer/testnet/tx/63d853bc15faddc95e397932a896d64759efb36aee791f1f62b0b85385ffa204) |
+| Payment to an unknown id → stored, not credited | [`6dd1b8f3…f73f80c4`](https://stellar.expert/explorer/testnet/tx/6dd1b8f3685ee50268ff0fc14c64d8ce8a843a38580c9f63df377e1df73f80c4) |
+| Treasury `withdraw` of 3 XLM by the admin | [`17f63426…48d4df95`](https://stellar.expert/explorer/testnet/tx/17f634263a5b2988a8592e31f54a4451bf481c578e4da718e2f0d1ca48d4df95) |
+
+Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
+map carries `to_muxed_id`, which is the invoice.
+
 ## How CAP-84 makes this work
 
 ```
@@ -163,6 +180,18 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - No expiry, refunds, or sweeping. No classic `M...` / memo matching — CAP-84 only.
 - Webhook retries are in-process; rows left `PENDING` by a crash are re-sent on next boot.
 - Verified with native XLM. Other SACs should behave the same (same event shape) but were not exercised.
+
+## Tests
+
+```bash
+npm test            # unit tests, no network needed (~2 s)
+npm run typecheck
+npm run demo:e2e    # real testnet round trip
+```
+
+`npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
+and the poller run against a local fake RPC: status transitions, accumulation, replay dedup, look-alike token
+contracts, unknown ids and bare `C...` transfers.
 
 ## Configuration
 
