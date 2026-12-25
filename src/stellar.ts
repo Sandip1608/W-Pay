@@ -1,15 +1,4 @@
-import {
-  Address,
-  BASE_FEE,
-  Contract,
-  Keypair,
-  StrKey,
-  TransactionBuilder,
-  hash,
-  nativeToScVal,
-  rpc,
-  xdr,
-} from "@stellar/stellar-sdk";
+import { Address, BASE_FEE, Contract, hash, Keypair, nativeToScVal, rpc, StrKey, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 
 export const UINT64_MAX = (1n << 64n) - 1n;
 /** Stellar Asset Contracts always use 7 decimals. */
@@ -139,7 +128,10 @@ const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Ope
   };
 
   const next = (signerQueues.get(from) ?? Promise.resolve()).then(run, run);
-  signerQueues.set(from, next.catch(() => undefined));
+  signerQueues.set(
+    from,
+    next.catch(() => undefined),
+  );
   return next;
 };
 
@@ -197,7 +189,8 @@ export interface WithdrawParams extends NetworkParams {
 
 /** Treasury `withdraw(token, to, amount)`, authorised by the treasury admin key. */
 export const submitTreasuryWithdraw = async (p: WithdrawParams): Promise<TxResult> => {
-  if (!isValidPayoutAddress(p.to)) throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
+  if (!isValidPayoutAddress(p.to))
+    throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
   if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amount must be positive");
   return submitInvocation(
     p,
@@ -223,7 +216,8 @@ export interface PayoutParams extends NetworkParams {
 export const submitTreasuryPayout = async (p: PayoutParams): Promise<TxResult> => {
   if (p.payments.length === 0) throw new StellarError("INVALID_AMOUNT", "payout needs at least one recipient");
   for (const pay of p.payments) {
-    if (!isValidPayoutAddress(pay.to)) throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
+    if (!isValidPayoutAddress(pay.to))
+      throw new StellarError("INVALID_PAYOUT_ADDRESS", "payout address must be a G... account or C... contract");
     if (pay.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "payout amounts must be positive");
   }
   return submitInvocation(
@@ -233,7 +227,9 @@ export const submitTreasuryPayout = async (p: PayoutParams): Promise<TxResult> =
       "payout",
       new Address(p.assetContractId).toScVal(),
       // Vec<(Address, i128)>: a tuple is a two-element vec.
-      xdr.ScVal.scvVec(p.payments.map((pay) => xdr.ScVal.scvVec([new Address(pay.to).toScVal(), nativeToScVal(pay.stroops, { type: "i128" })]))),
+      xdr.ScVal.scvVec(
+        p.payments.map((pay) => xdr.ScVal.scvVec([new Address(pay.to).toScVal(), nativeToScVal(pay.stroops, { type: "i128" })])),
+      ),
     ),
     "treasury payout (is the treasury deployed, is this key its admin, can every recipient hold the asset?)",
   );

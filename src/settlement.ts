@@ -1,7 +1,7 @@
-import { log, type Config } from "./config";
+import { type Config, log } from "./config";
 import type { Db, InvoiceRow, SettlementRow } from "./db";
 import { overpaymentRefundStroops } from "./refund";
-import { StellarError, fromStroops, submitTreasuryPayout } from "./stellar";
+import { fromStroops, StellarError, submitTreasuryPayout } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 export class SettlementError extends Error {
@@ -88,7 +88,13 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
         config.PLATFORM_FEE_ADDRESS ? { to: config.PLATFORM_FEE_ADDRESS, bps: config.PLATFORM_FEE_BPS } : undefined,
       );
       const breakdown = JSON.stringify(lines.map((l) => ({ to: l.to, amount: l.amount.toString(), label: l.label })));
-      return { id: db.insertSettlement(invoice.id, amount.toString(), merchant.payout_address, breakdown), invoice, to: merchant.payout_address, amount, lines };
+      return {
+        id: db.insertSettlement(invoice.id, amount.toString(), merchant.payout_address, breakdown),
+        invoice,
+        to: merchant.payout_address,
+        amount,
+        lines,
+      };
     });
 
     try {
@@ -101,7 +107,13 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
         payments: reserved.lines.map((l) => ({ to: l.to, stroops: l.amount })),
       });
       db.updateSettlement(reserved.id, "SENT", tx.txHash, null);
-      log("info", "invoice settled", { invoiceId, settlementId: reserved.id, to: reserved.to, amount: fromStroops(reserved.amount), txHash: tx.txHash });
+      log("info", "invoice settled", {
+        invoiceId,
+        settlementId: reserved.id,
+        to: reserved.to,
+        amount: fromStroops(reserved.amount),
+        txHash: tx.txHash,
+      });
 
       if (reserved.invoice.webhook_url) {
         const fresh = db.getInvoice(invoiceId) ?? reserved.invoice;
@@ -135,7 +147,9 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
       // SUBMIT_FAILED / TX_FAILED / simulation errors mean nothing was paid: release the reservation.
       // Anything else (e.g. a timeout while waiting for inclusion) is unknown: keep it PENDING so it
       // is not paid twice, and leave it for a human to check.
-      const definite = err instanceof StellarError && ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS"].includes(err.code);
+      const definite =
+        err instanceof StellarError &&
+        ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS"].includes(err.code);
       if (definite) db.updateSettlement(reserved.id, "FAILED", null, message);
       log("error", "settlement failed", { invoiceId, settlementId: reserved.id, error: message, released: definite });
       throw new SettlementError(

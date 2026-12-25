@@ -20,7 +20,18 @@ if (!secret) throw new Error("set AGENT_SECRET (or DEMO_PAYER_SECRET) to a funde
 const base = (process.argv[2] ?? `http://127.0.0.1:${config.PORT}`).replace(/\/$/, "");
 const url = `${base}/api/paywall/premium`;
 
-interface Challenge { code: string; message: string; details: { invoiceId: string; amount: string; asset: string; assetContractId: string; payTo: string; retry: { header: string; value: string } } }
+interface Challenge {
+  code: string;
+  message: string;
+  details: {
+    invoiceId: string;
+    amount: string;
+    asset: string;
+    assetContractId: string;
+    payTo: string;
+    retry: { header: string; value: string };
+  };
+}
 
 console.log(`agent wallet ${Keypair.fromSecret(secret).publicKey()}`);
 console.log(`▸ GET ${url}`);
@@ -49,7 +60,10 @@ console.log(`▸ GET again with ${details.retry.header}`);
 const started = Date.now();
 for (let i = 0; i < 40; i++) {
   const res = await fetch(url, { headers: { [details.retry.header]: details.retry.value } });
-  if (res.status === 402) { await new Promise((r) => setTimeout(r, 1500)); continue; }
+  if (res.status === 402) {
+    await new Promise((r) => setTimeout(r, 1500));
+    continue;
+  }
   const body = await res.text();
   if (!res.ok) throw new Error(`unexpected ${res.status}: ${body}`);
   console.log(`   200 after ${((Date.now() - started) / 1000).toFixed(1)}s`);

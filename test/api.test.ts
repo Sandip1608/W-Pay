@@ -13,15 +13,22 @@ const TREASURY = StrKey.encodeContract(crypto.randomBytes(32));
 const USDC = StrKey.encodeContract(crypto.randomBytes(32));
 const FEE_ADDRESS = Keypair.random().publicKey();
 const config = loadConfig({
-  TREASURY_CONTRACT_ID: TREASURY, USDC_CONTRACT_ID: USDC, DB_PATH: ":memory:", STELLAR_RPC_URL: "http://127.0.0.1:9",
-  PLATFORM_FEE_ADDRESS: FEE_ADDRESS, PLATFORM_FEE_BPS: "250", PAYWALL_PRICE: "0.05",
+  TREASURY_CONTRACT_ID: TREASURY,
+  USDC_CONTRACT_ID: USDC,
+  DB_PATH: ":memory:",
+  STELLAR_RPC_URL: "http://127.0.0.1:9",
+  PLATFORM_FEE_ADDRESS: FEE_ADDRESS,
+  PLATFORM_FEE_BPS: "250",
+  PAYWALL_PRICE: "0.05",
 });
 const server = createApp(config);
 let base = "";
 let http: ReturnType<typeof server.app.listen>;
 
 before(async () => {
-  await new Promise<void>((r) => { http = server.app.listen(0, "127.0.0.1", () => r()); });
+  await new Promise<void>((r) => {
+    http = server.app.listen(0, "127.0.0.1", () => r());
+  });
   base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
 });
 after(async () => {
@@ -36,12 +43,21 @@ const call = async (method: string, url: string, body?: unknown, key?: string, e
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // biome-ignore lint/suspicious/noExplicitAny: test helper for arbitrary JSON response bodies
   let json: any = null;
-  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
   return { status: res.status, json, text, type: res.headers.get("content-type") ?? "" };
 };
-const signup = async (name: string) => (await call("POST", "/api/merchants", { name, payoutAddress: Keypair.random().publicKey() })).json as { id: string; apiKey: string; payoutAddress: string };
+const signup = async (name: string) =>
+  (await call("POST", "/api/merchants", { name, payoutAddress: Keypair.random().publicKey() })).json as {
+    id: string;
+    apiKey: string;
+    payoutAddress: string;
+  };
 
 test("merchant signup returns an API key once and stores only its hash", async () => {
   const m = await signup("Shop A");
@@ -61,7 +77,13 @@ test("signup rejects payout addresses that are not G... or C...", async () => {
 });
 
 test("merchant endpoints refuse missing or wrong keys", async () => {
-  for (const [method, url] of [["GET", "/api/invoices"], ["POST", "/api/invoices"], ["GET", "/api/deliveries"], ["GET", "/api/events"], ["GET", "/api/merchants/me"]] as const) {
+  for (const [method, url] of [
+    ["GET", "/api/invoices"],
+    ["POST", "/api/invoices"],
+    ["GET", "/api/deliveries"],
+    ["GET", "/api/events"],
+    ["GET", "/api/merchants/me"],
+  ] as const) {
     assert.equal((await call(method, url, method === "POST" ? {} : undefined)).status, 401, `${method} ${url} no key`);
     assert.equal((await call(method, url, method === "POST" ? {} : undefined, "wpay_wrong")).status, 401, `${method} ${url} bad key`);
   }
@@ -84,7 +106,10 @@ test("invoices take an asset code or a contract id, and each gets a unique W add
     assert.equal(inv.status, "PENDING");
     assert.equal(inv.checkoutPath, `/pay/${inv.id}`);
   }
-  assert.equal((await call("POST", "/api/invoices", { orderRef: "o4", asset: "DOGE", expectedAmount: "1" }, m.apiKey)).json.code, "UNKNOWN_ASSET");
+  assert.equal(
+    (await call("POST", "/api/invoices", { orderRef: "o4", asset: "DOGE", expectedAmount: "1" }, m.apiKey)).json.code,
+    "UNKNOWN_ASSET",
+  );
   assert.equal((await call("POST", "/api/invoices", { orderRef: "o5", expectedAmount: "1" }, m.apiKey)).status, 400);
   assert.equal((await call("POST", "/api/invoices", { orderRef: "o6", asset: "XLM", expectedAmount: "0" }, m.apiKey)).status, 400);
 });
@@ -110,7 +135,14 @@ test("settling an invoice with nothing received is refused without touching the 
 
 test("public checkout exposes what a payer needs and nothing about the merchant's account", async () => {
   const m = await signup("Corner Shop");
-  const inv = (await call("POST", "/api/invoices", { orderRef: "ORDER-77", asset: "USDC", expectedAmount: "12.5", webhookUrl: "https://example.com/hook" }, m.apiKey)).json;
+  const inv = (
+    await call(
+      "POST",
+      "/api/invoices",
+      { orderRef: "ORDER-77", asset: "USDC", expectedAmount: "12.5", webhookUrl: "https://example.com/hook" },
+      m.apiKey,
+    )
+  ).json;
   const pub = await call("GET", `/api/public/invoices/${inv.id}`);
   assert.equal(pub.status, 200);
   assert.equal(pub.json.merchantName, "Corner Shop");
@@ -136,22 +168,49 @@ test("checkout QR is an SVG and the checkout page is served", async () => {
 test("invoices accept an expiry and splits, and reject splits above 100% including the platform fee", async () => {
   const m = await signup("Marketplace");
   const partner = Keypair.random().publicKey();
-  const ok = await call("POST", "/api/invoices", { orderRef: "s1", asset: "XLM", expectedAmount: "10", expiresInMinutes: 15, splits: [{ to: partner, bps: 1000, label: "seller" }] }, m.apiKey);
+  const ok = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "s1", asset: "XLM", expectedAmount: "10", expiresInMinutes: 15, splits: [{ to: partner, bps: 1000, label: "seller" }] },
+    m.apiKey,
+  );
   assert.equal(ok.status, 201);
   assert.deepEqual(ok.json.splits, [{ to: partner, bps: 1000, label: "seller" }]);
   assert.equal(ok.json.expired, false);
   const minutes = (Date.parse(ok.json.expiresAt) - Date.now()) / 60_000;
   assert.ok(minutes > 14 && minutes <= 15);
   // 9800 + the 250 bps platform fee configured for this test is over 100%.
-  assert.equal((await call("POST", "/api/invoices", { orderRef: "s2", asset: "XLM", expectedAmount: "10", splits: [{ to: partner, bps: 9800 }] }, m.apiKey)).json.code, "INVALID_SPLITS");
-  assert.equal((await call("POST", "/api/invoices", { orderRef: "s3", asset: "XLM", expectedAmount: "10", splits: [{ to: "nope", bps: 100 }] }, m.apiKey)).status, 400);
+  assert.equal(
+    (
+      await call(
+        "POST",
+        "/api/invoices",
+        { orderRef: "s2", asset: "XLM", expectedAmount: "10", splits: [{ to: partner, bps: 9800 }] },
+        m.apiKey,
+      )
+    ).json.code,
+    "INVALID_SPLITS",
+  );
+  assert.equal(
+    (
+      await call(
+        "POST",
+        "/api/invoices",
+        { orderRef: "s3", asset: "XLM", expectedAmount: "10", splits: [{ to: "nope", bps: 100 }] },
+        m.apiKey,
+      )
+    ).status,
+    400,
+  );
   const pub = await call("GET", `/api/public/invoices/${ok.json.id}`);
   assert.ok(!pub.text.includes(partner)); // who shares the money is not the payer's business
 });
 
 test("an expired unpaid invoice is reported as expired", async () => {
   const m = await signup("Expiry");
-  const inv = (await call("POST", "/api/invoices", { orderRef: "e1", asset: "XLM", expectedAmount: "1", expiresInMinutes: 0.0005 }, m.apiKey)).json;
+  const inv = (
+    await call("POST", "/api/invoices", { orderRef: "e1", asset: "XLM", expectedAmount: "1", expiresInMinutes: 0.0005 }, m.apiKey)
+  ).json;
   await new Promise((r) => setTimeout(r, 80));
   assert.equal((await call("GET", `/api/invoices/${inv.id}`, undefined, m.apiKey)).json.expired, true);
   assert.equal((await call("GET", `/api/public/invoices/${inv.id}`)).json.expired, true);

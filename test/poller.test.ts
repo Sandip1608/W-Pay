@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
 import { after, before, test } from "node:test";
-import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, StrKey, type xdr } from "@stellar/stellar-sdk";
 import { loadConfig } from "../src/config";
 import { openDb } from "../src/db";
 import { computeStatus, createPoller, cursorLedger, refundFor } from "../src/poller";
@@ -109,7 +109,10 @@ const rpcServer = http.createServer((req, res) => {
     const raw = Buffer.concat(chunks);
     if (req.url === "/hook") {
       const header = req.headers["x-signature-256"];
-      hooks.push({ valid: verifySignature(SECRET, raw, typeof header === "string" ? header : undefined), body: JSON.parse(raw.toString()) });
+      hooks.push({
+        valid: verifySignature(SECRET, raw, typeof header === "string" ? header : undefined),
+        body: JSON.parse(raw.toString()),
+      });
       res.writeHead(200).end("ok");
       return;
     }
@@ -153,8 +156,16 @@ before(async () => {
   mk("late", ids.late, 100n, false, "2020-01-01T00:00:00Z");
 
   const config = loadConfig({
-    STELLAR_RPC_URL: base, TREASURY_CONTRACT_ID: TREASURY, WEBHOOK_SECRET: SECRET, POLL_INTERVAL_MS: "1000", DB_PATH: ":memory:",
-    DEMO_ASSET_CONTRACT_ID: ASSET, USDC_CONTRACT_ID: "", AUTO_REFUND: "true", REFUND_MIN: "0.0000001", TREASURY_ADMIN_SECRET: Keypair.random().secret(),
+    STELLAR_RPC_URL: base,
+    TREASURY_CONTRACT_ID: TREASURY,
+    WEBHOOK_SECRET: SECRET,
+    POLL_INTERVAL_MS: "1000",
+    DB_PATH: ":memory:",
+    DEMO_ASSET_CONTRACT_ID: ASSET,
+    USDC_CONTRACT_ID: "",
+    AUTO_REFUND: "true",
+    REFUND_MIN: "0.0000001",
+    TREASURY_ADMIN_SECRET: Keypair.random().secret(),
   });
   const webhooks = createWebhookDispatcher(db, SECRET);
   const poller = createPoller(db, config, webhooks, {
@@ -217,8 +228,17 @@ test("a payment that closes after the invoice expired is not credited", () => {
 });
 
 test("refunds are queued once per deposit, with the right amount and recipient", () => {
-  const rows = db.sql.prepare("SELECT reason, amount, to_address, invoice_id, asset_contract_id FROM refunds ORDER BY reason").all() as { reason: string; amount: string; to_address: string; invoice_id: string | null; asset_contract_id: string }[];
-  assert.deepEqual(rows.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}`), ["EXPIRED:100:late", "OVERPAYMENT:50:over", "UNKNOWN_INVOICE:100:null"]);
+  const rows = db.sql.prepare("SELECT reason, amount, to_address, invoice_id, asset_contract_id FROM refunds ORDER BY reason").all() as {
+    reason: string;
+    amount: string;
+    to_address: string;
+    invoice_id: string | null;
+    asset_contract_id: string;
+  }[];
+  assert.deepEqual(
+    rows.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}`),
+    ["EXPIRED:100:late", "OVERPAYMENT:50:over", "UNKNOWN_INVOICE:100:null"],
+  );
   assert.ok(rows.every((r) => r.to_address === PAYER && r.asset_contract_id === ASSET));
   assert.equal(refundsQueued.length, 3); // the replayed page queued nothing new
 });

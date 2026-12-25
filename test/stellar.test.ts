@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { StrKey, hash } from "@stellar/stellar-sdk";
-import { UINT64_MAX, decodeWAddress, deriveContractId, encodeWAddress, fromStroops, isValidWAddress, toStroops } from "../src/stellar";
+import { hash, StrKey } from "@stellar/stellar-sdk";
+import { decodeWAddress, deriveContractId, encodeWAddress, fromStroops, isValidWAddress, toStroops, UINT64_MAX } from "../src/stellar";
 
 const TREASURY = "CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U";
 const TESTNET = "Test SDF Network ; September 2015";
@@ -61,8 +61,14 @@ test("deriveContractId reproduces the address the treasury was actually deployed
   // v1 treasury (salt "w-pay-treasury") and the current one with split payouts ("w-pay-treasury-v2").
   const derived = deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), TESTNET);
   assert.equal(derived, TREASURY);
-  assert.equal(deriveContractId(deployer, hash(Buffer.from("w-pay-treasury-v2")), TESTNET), "CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3");
+  assert.equal(
+    deriveContractId(deployer, hash(Buffer.from("w-pay-treasury-v2")), TESTNET),
+    "CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3",
+  );
   assert.ok(StrKey.isValidContract(derived));
   assert.notEqual(deriveContractId(deployer, hash(Buffer.from("other-salt")), TESTNET), TREASURY);
-  assert.notEqual(deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), "Public Global Stellar Network ; September 2015"), TREASURY);
+  assert.notEqual(
+    deriveContractId(deployer, hash(Buffer.from("w-pay-treasury")), "Public Global Stellar Network ; September 2015"),
+    TREASURY,
+  );
 });

@@ -47,6 +47,11 @@ impl Treasury {
     /// Admin-only code upgrade, so the treasury address never has to change again.
     pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
         Self::admin(env.clone()).require_auth();
+        // Kept as deployed: switching to the newer name would change the on-chain wasm hash.
+        #[allow(deprecated)]
         env.deployer().update_current_contract_wasm(wasm_hash);
     }
 }
+
+#[cfg(test)]
+mod test;

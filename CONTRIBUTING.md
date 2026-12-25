@@ -25,7 +25,10 @@ Unit tests run offline; the end-to-end check is against real testnet:
 
 ```bash
 npm test            # node:test via tsx; poller runs against a local fake RPC
-npm run typecheck   # tsc --noEmit, strict — must be clean
+npm run check       # typecheck + lint + unit tests; CI runs exactly this, keep it green
+npm run typecheck   # tsc --noEmit, strict (incl. unused locals/params) — must be clean
+npm run lint        # Biome: lint rules + formatting. `npm run format` fixes what it can
+(cd contracts/treasury && cargo test)   # contract tests; rebuild must keep the deployed wasm hash
 npm run demo:e2e    # creates invoice → real SAC transfer to W... → waits for PAID → checks webhook HMAC
 ```
 
@@ -71,6 +74,8 @@ Postgres/Redis/Docker, frontend frameworks.
 
 ## Conventions
 
+- Routes live in `src/http/routes/*`, one module per area, and get everything through `AppContext`.
+- Formatting and import order are Biome's; do not hand-format.
 - Strict TS, no `any`. Zod at every input boundary (env, request bodies, query).
 - API errors: `{ code, message, details }` via `ApiError`.
 - Logs are single-line JSON through `log()` in `src/config.ts`. Never log secrets.

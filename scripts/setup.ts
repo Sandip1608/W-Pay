@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Keypair, StrKey, hash } from "@stellar/stellar-sdk";
+import { hash, Keypair, StrKey } from "@stellar/stellar-sdk";
 import { deriveContractId } from "../src/stellar";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

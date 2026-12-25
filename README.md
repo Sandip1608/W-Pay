@@ -321,8 +321,9 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 ## Tests
 
 ```bash
-npm test            # unit tests, no network needed (~2 s)
-npm run typecheck
+npm run check       # typecheck + lint/format + unit tests — what CI runs
+npm test            # unit tests only, no network needed (~2 s)
+(cd contracts/treasury && cargo test)   # treasury contract tests
 npm run demo:e2e    # real testnet round trip
 ```
 
@@ -332,6 +333,10 @@ flow), refund rules, payout splitting and rounding, and the poller run against a
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
+The contract tests cover admin-only `withdraw`, `payout` and `upgrade` (a different signer and a missing
+signature are both rejected), multi-recipient payout, and that a payout which cannot cover every line pays
+no one. Both suites run on every push in GitHub Actions (`.github/workflows/ci.yml`).
+
 ## Configuration
 
 See `.env.example`. `npm run demo` fills in `DEMO_PAYER_SECRET` and `TREASURY_CONTRACT_ID` if they are empty
@@ -340,7 +345,11 @@ and never overwrites existing values.
 ## Layout
 
 ```
-src/server.ts    REST API, merchant auth, checkout + dashboard
+src/server.ts    app assembly, static pages, start/stop
+src/http/context.ts   shared services, merchant auth, row → response mapping
+src/http/schemas.ts   request validation (zod)
+src/http/errors.ts    ApiError + the single error handler
+src/http/routes/      system, merchants, invoices, checkout, paywall
 src/poller.ts    getEvents cursor loop + to_muxed_id matcher
 src/webhook.ts   HMAC-SHA256 dispatcher + delivery log
 src/settlement.ts  payouts from the treasury to merchants, split maths
@@ -356,5 +365,5 @@ scripts/demo.ts    end-to-end CLI demo
 scripts/fund-usdc.ts  give the demo payer testnet USDC
 scripts/agent-402.ts  a paying client for the 402 endpoint
 scripts/treasury.ts  deploy / balance / withdraw for the treasury contract
-contracts/treasury  minimal Soroban treasury (build: stellar contract build)
+contracts/treasury  minimal Soroban treasury + tests (build: stellar contract build)
 ```

@@ -1,7 +1,7 @@
 import { Address, nativeToScVal, rpc, scValToNative } from "@stellar/stellar-sdk";
-import { log, type Config } from "./config";
+import { type Config, log } from "./config";
 import type { Db, EventMatch, InvoiceRow, InvoiceStatus, RefundReason } from "./db";
-import { UINT64_MAX, fromStroops, isValidPayoutAddress, toStroops } from "./stellar";
+import { fromStroops, isValidPayoutAddress, toStroops, UINT64_MAX } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 const CURSOR_KEY = "events_cursor";
@@ -19,6 +19,13 @@ export const cursorLedger = (cursor: string): number | undefined => {
   const toid = /^(\d+)-\d+$/.exec(cursor)?.[1];
   return toid === undefined ? undefined : Number(BigInt(toid) >> 32n);
 };
+
+/** Side effects a reconciled deposit asks for, started only after its transaction commits. */
+interface AppliedEvent {
+  deliveryIds: number[];
+  statusChange?: { invoiceId: string; status: InvoiceStatus };
+  refundId?: number;
+}
 
 interface DecodedTransfer {
   from: string;
@@ -81,8 +88,9 @@ export const refundFor = (p: {
   else if (p.match === "ASSET_MISMATCH" && p.assetKnown) out = { amount: p.amount, reason: "WRONG_ASSET" };
   else if (p.match === "EXPIRED") out = { amount: p.amount, reason: "EXPIRED" };
   else if (p.match === "MATCHED") {
-    const after = p.receivedBefore + p.amount;
-    const excess = after > p.expected ? after - (p.receivedBefore > p.expected ? p.receivedBefore : p.expected) : 0n;
+    // Only what THIS deposit pushed past the expected amount; earlier excess belongs to earlier deposits.
+    const alreadyCovered = p.receivedBefore >= p.expected;
+    const excess = alreadyCovered ? p.amount : p.receivedBefore + p.amount - p.expected;
     if (excess > 0n) out = { amount: excess, reason: "OVERPAYMENT" };
   }
   return out && out.amount >= p.min ? out : undefined;
@@ -107,7 +115,13 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     },
   ];
 
-  const status = { running: false, lastTickAt: null as string | null, latestLedger: null as number | null, cursor: null as string | null, lastError: null as string | null };
+  const status = {
+    running: false,
+    lastTickAt: null as string | null,
+    latestLedger: null as number | null,
+    cursor: null as string | null,
+    lastError: null as string | null,
+  };
   let timer: NodeJS.Timeout | undefined;
   let ticking: Promise<void> | undefined;
 
@@ -116,19 +130,23 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
     const decoded = decodeTransferEvent(event, treasury);
     if (!assetContractId || !decoded || decoded.amount <= 0n) return;
 
-    const deliveryIds: number[] = [];
-    let changed: { invoiceId: string; status: InvoiceStatus } | undefined;
-    let refundId: number | undefined;
-    db.transaction(() => {
+    // Everything the deposit changes is written in one transaction; the side effects it calls for
+    // (webhook, refund, payout) are returned and only started after it commits.
+    const outcome = db.transaction((): AppliedEvent => {
+      const result: AppliedEvent = { deliveryIds: [] };
       const invoice: InvoiceRow | undefined =
         decoded.toMuxedId === undefined ? undefined : db.getInvoiceByMuxedId(decoded.toMuxedId.toString());
       const match: EventMatch =
-        decoded.toMuxedId === undefined ? "NO_MUXED_ID"
-        : !invoice ? "UNKNOWN_MUXED_ID"
-        : invoice.asset_contract_id !== assetContractId ? "ASSET_MISMATCH"
-        // Judged by the ledger close time of the payment, not by when we happened to poll it.
-        : invoice.expires_at && Date.parse(event.ledgerClosedAt) > Date.parse(invoice.expires_at) ? "EXPIRED"
-        : "MATCHED";
+        decoded.toMuxedId === undefined
+          ? "NO_MUXED_ID"
+          : !invoice
+            ? "UNKNOWN_MUXED_ID"
+            : invoice.asset_contract_id !== assetContractId
+              ? "ASSET_MISMATCH"
+              : // Judged by the ledger close time of the payment, not by when we happened to poll it.
+                invoice.expires_at && Date.parse(event.ledgerClosedAt) > Date.parse(invoice.expires_at)
+                ? "EXPIRED"
+                : "MATCHED";
 
       const inserted = db.insertEvent({
         id: event.id,
@@ -142,7 +160,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         amount: decoded.amount.toString(),
         to_muxed_id: decoded.toMuxedId?.toString() ?? null,
       });
-      if (!inserted) return; // duplicate event id — already reconciled
+      if (!inserted) return result; // duplicate event id — already reconciled
 
       if (autoRefund && isValidPayoutAddress(decoded.from)) {
         const refund = refundFor({
@@ -155,7 +173,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
           min: refundMin,
         });
         if (refund) {
-          refundId = db.insertRefund({
+          result.refundId = db.insertRefund({
             event_id: event.id,
             invoice_id: invoice?.id ?? null,
             reason: refund.reason,
@@ -168,17 +186,24 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
 
       if (match !== "MATCHED" || !invoice) {
         log("warn", "transfer to treasury not matched to an invoice", { eventId: event.id, match, txHash: event.txHash });
-        return;
+        return result;
       }
 
       const received = BigInt(invoice.received_amount) + decoded.amount;
       const next = computeStatus(received, BigInt(invoice.expected_amount));
       db.updateInvoice(invoice.id, received.toString(), next);
-      log("info", "payment reconciled", { invoiceId: invoice.id, orderRef: invoice.order_ref, from: invoice.status, to: next, txHash: event.txHash, toMuxedId: invoice.muxed_id });
+      log("info", "payment reconciled", {
+        invoiceId: invoice.id,
+        orderRef: invoice.order_ref,
+        from: invoice.status,
+        to: next,
+        txHash: event.txHash,
+        toMuxedId: invoice.muxed_id,
+      });
 
-      if (next !== invoice.status) changed = { invoiceId: invoice.id, status: next };
+      if (next !== invoice.status) result.statusChange = { invoiceId: invoice.id, status: next };
       if (next !== invoice.status && invoice.webhook_url) {
-        deliveryIds.push(
+        result.deliveryIds.push(
           webhooks.enqueue(invoice.id, invoice.webhook_url, {
             type: "invoice.status_changed",
             createdAt: new Date().toISOString(),
@@ -203,14 +228,13 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
           }),
         );
       }
+      return result;
     });
-    for (const id of deliveryIds) webhooks.dispatch(id); // after commit
-    // TS cannot see the assignment inside the transaction callback.
-    const moved = changed as { invoiceId: string; status: InvoiceStatus } | undefined;
-    const queued = refundId as number | undefined;
+
+    for (const id of outcome.deliveryIds) webhooks.dispatch(id);
     // Refund first: its reservation is already committed, so a payout triggered below cannot spend it.
-    if (queued !== undefined) hooks.onRefundQueued?.(queued);
-    if (moved) hooks.onStatusChange?.(moved.invoiceId, moved.status);
+    if (outcome.refundId !== undefined) hooks.onRefundQueued?.(outcome.refundId);
+    if (outcome.statusChange) hooks.onStatusChange?.(outcome.statusChange.invoiceId, outcome.statusChange.status);
   };
 
   const tick = async (): Promise<void> => {
@@ -226,7 +250,10 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       if (ledger === undefined || ledger < health.oldestLedger) {
         startLedger = health.latestLedger;
         log("warn", "saved cursor is behind RPC retention: resetting to the latest ledger — deposits in the gap were NOT reconciled", {
-          cursor, cursorLedger: ledger, oldestLedger: health.oldestLedger, startLedger,
+          cursor,
+          cursorLedger: ledger,
+          oldestLedger: health.oldestLedger,
+          startLedger,
         });
         cursor = undefined;
         db.delState(CURSOR_KEY);
@@ -251,7 +278,9 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
 
   const loop = (): void => {
     ticking = tick()
-      .then(() => { status.lastError = null; })
+      .then(() => {
+        status.lastError = null;
+      })
       .catch((err: unknown) => {
         status.lastError = err instanceof Error ? err.message : JSON.stringify(err);
         log("error", "poll tick failed (will retry)", { error: status.lastError });

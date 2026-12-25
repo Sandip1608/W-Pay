@@ -210,7 +210,8 @@ export const openDb = (dbPath: string) => {
   sql.exec(SCHEMA);
   // Databases created before merchants existed: add the column in place.
   const invoiceCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('invoices')").all();
-  if (!invoiceCols.some((c) => c.name === "merchant_id")) sql.exec("ALTER TABLE invoices ADD COLUMN merchant_id TEXT REFERENCES merchants (id)");
+  if (!invoiceCols.some((c) => c.name === "merchant_id"))
+    sql.exec("ALTER TABLE invoices ADD COLUMN merchant_id TEXT REFERENCES merchants (id)");
   if (!invoiceCols.some((c) => c.name === "expires_at")) sql.exec("ALTER TABLE invoices ADD COLUMN expires_at TEXT");
   if (!invoiceCols.some((c) => c.name === "splits")) sql.exec("ALTER TABLE invoices ADD COLUMN splits TEXT");
   const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
@@ -230,13 +231,17 @@ export const openDb = (dbPath: string) => {
     insertMerchant: sql.prepare("INSERT INTO merchants (id, name, api_key_hash, payout_address, created_at) VALUES (?, ?, ?, ?, ?)"),
     merchantById: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE id = ?"),
     merchantByKeyHash: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE api_key_hash = ?"),
-    insertSettlement: sql.prepare("INSERT INTO settlements (invoice_id, amount, to_address, breakdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"),
+    insertSettlement: sql.prepare(
+      "INSERT INTO settlements (invoice_id, amount, to_address, breakdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ),
     insertRefund: sql.prepare(
       `INSERT OR IGNORE INTO refunds (event_id, invoice_id, reason, asset_contract_id, to_address, amount, created_at, updated_at)
        VALUES (@event_id, @invoice_id, @reason, @asset_contract_id, @to_address, @amount, @ts, @ts)`,
     ),
     refundById: sql.prepare<[number], RefundRow>("SELECT * FROM refunds WHERE id = ?"),
-    markRefundAttempted: sql.prepare("UPDATE refunds SET attempted_at = ?, updated_at = ? WHERE id = ? AND status = 'PENDING' AND attempted_at IS NULL"),
+    markRefundAttempted: sql.prepare(
+      "UPDATE refunds SET attempted_at = ?, updated_at = ? WHERE id = ? AND status = 'PENDING' AND attempted_at IS NULL",
+    ),
     updateRefund: sql.prepare("UPDATE refunds SET status = ?, tx_hash = ?, error = ?, updated_at = ? WHERE id = ?"),
     refundsForInvoices: sql.prepare<[string], RefundRow>(
       "SELECT r.* FROM refunds r, json_each(?) j WHERE r.invoice_id = j.value ORDER BY r.id",
@@ -247,7 +252,9 @@ export const openDb = (dbPath: string) => {
        WHERE r.invoice_id IS NULL OR i.merchant_id = ? ORDER BY r.id DESC LIMIT ?`,
     ),
     insertAccess: sql.prepare("INSERT INTO paywall_access (invoice_id, resource) VALUES (?, ?)"),
-    getAccess: sql.prepare<[string], { invoice_id: string; resource: string; consumed_at: string | null }>("SELECT * FROM paywall_access WHERE invoice_id = ?"),
+    getAccess: sql.prepare<[string], { invoice_id: string; resource: string; consumed_at: string | null }>(
+      "SELECT * FROM paywall_access WHERE invoice_id = ?",
+    ),
     consumeAccess: sql.prepare("UPDATE paywall_access SET consumed_at = ? WHERE invoice_id = ? AND consumed_at IS NULL"),
     updateSettlement: sql.prepare("UPDATE settlements SET status = ?, tx_hash = ?, error = ?, updated_at = ? WHERE id = ?"),
     settlementById: sql.prepare<[number], SettlementRow>("SELECT * FROM settlements WHERE id = ?"),
@@ -280,9 +287,7 @@ export const openDb = (dbPath: string) => {
     listDeliveriesForMerchant: sql.prepare<[string, number], DeliveryRow>(
       "SELECT d.* FROM deliveries d JOIN invoices i ON i.id = d.invoice_id WHERE i.merchant_id = ? ORDER BY d.id DESC LIMIT ?",
     ),
-    updateDelivery: sql.prepare(
-      "UPDATE deliveries SET status = ?, attempts = ?, status_code = ?, error = ?, updated_at = ? WHERE id = ?",
-    ),
+    updateDelivery: sql.prepare("UPDATE deliveries SET status = ?, attempts = ?, status_code = ?, error = ?, updated_at = ? WHERE id = ?"),
   };
 
   return {
@@ -316,14 +321,20 @@ export const openDb = (dbPath: string) => {
     },
 
     /** Returns the new refund id, or undefined when this event already has a refund. */
-    insertRefund: (r: Pick<RefundRow, "event_id" | "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount">): number | undefined => {
+    insertRefund: (
+      r: Pick<RefundRow, "event_id" | "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount">,
+    ): number | undefined => {
       const res = stmts.insertRefund.run({ ...r, ts: now() });
       return res.changes === 1 ? Number(res.lastInsertRowid) : undefined;
     },
     getRefund: (id: number) => stmts.refundById.get(id),
     /** Claims a refund for submission. False if it was already attempted or is no longer pending. */
-    markRefundAttempted: (id: number): boolean => { const ts = now(); return stmts.markRefundAttempted.run(ts, ts, id).changes === 1; },
-    updateRefund: (id: number, status: RefundStatus, txHash: string | null, error: string | null) => stmts.updateRefund.run(status, txHash, error, now(), id),
+    markRefundAttempted: (id: number): boolean => {
+      const ts = now();
+      return stmts.markRefundAttempted.run(ts, ts, id).changes === 1;
+    },
+    updateRefund: (id: number, status: RefundStatus, txHash: string | null, error: string | null) =>
+      stmts.updateRefund.run(status, txHash, error, now(), id),
     refundsForInvoices: (ids: string[]) => stmts.refundsForInvoices.all(JSON.stringify(ids)),
     unattemptedRefunds: () => stmts.unattemptedRefunds.all(),
     listRefundsForMerchant: (merchantId: string, limit: number) => stmts.listRefundsForMerchant.all(merchantId, limit),

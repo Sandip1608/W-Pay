@@ -28,7 +28,10 @@ process.env.LOG_SILENT = "1";
 const config = loadConfig({ PORT: "0", HOST: "127.0.0.1", DB_PATH: path.join(tmpDir, "demo.db") });
 if (!config.DEMO_PAYER_SECRET) fail("DEMO_PAYER_SECRET is not set. Run `npm run setup` first.");
 
-interface Received { signatureValid: boolean; body: { type: string; invoice: { id: string; status: string } } }
+interface Received {
+  signatureValid: boolean;
+  body: { type: string; invoice: { id: string; status: string } };
+}
 const received: Received[] = [];
 const hook = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -63,7 +66,17 @@ const call = async <T>(method: string, url: string, body?: unknown): Promise<T> 
   return json;
 };
 
-interface Invoice { id: string; status: string; wAddress: string; muxedId: string; expectedAmount: string; receivedAmount: string; settledAmount: string; checkoutPath: string; txHashes: string[] }
+interface Invoice {
+  id: string;
+  status: string;
+  wAddress: string;
+  muxedId: string;
+  expectedAmount: string;
+  receivedAmount: string;
+  settledAmount: string;
+  checkoutPath: string;
+  txHashes: string[];
+}
 
 let exitCode = 0;
 try {
@@ -83,7 +96,9 @@ try {
     expectedAmount: "1.5",
     webhookUrl: hookUrl,
   });
-  console.log(`   id        ${invoice.id}\n   muxed_id  ${invoice.muxedId}\n   W address ${invoice.wAddress}\n   status    ${invoice.status}`);
+  console.log(
+    `   id        ${invoice.id}\n   muxed_id  ${invoice.muxedId}\n   W address ${invoice.wAddress}\n   status    ${invoice.status}`,
+  );
 
   step("2. decode W... address (round trip)");
   const decoded = await call<{ contractId: string; muxedId: string }>("GET", `/decode/${invoice.wAddress}`);
@@ -92,7 +107,11 @@ try {
 
   step("3. submit real testnet SAC transfer(from G..., to W..., 1.5)");
   const t0 = Date.now();
-  const pay = await call<{ txHash: string; ledger: number; from: string; explorerUrl: string }>("POST", `/invoices/${invoice.id}/pay-test`, {});
+  const pay = await call<{ txHash: string; ledger: number; from: string; explorerUrl: string }>(
+    "POST",
+    `/invoices/${invoice.id}/pay-test`,
+    {},
+  );
   console.log(`   from      ${pay.from}\n   tx hash   ${pay.txHash}\n   ledger    ${pay.ledger}\n   explorer  ${pay.explorerUrl}`);
 
   step("4. wait for getEvents poller to reconcile via to_muxed_id");
@@ -103,8 +122,10 @@ try {
     if (current && current.status !== "PENDING") break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  if (!current || current.status !== "PAID") fail(`invoice not PAID after 60s (status: ${current?.status})`);
-  console.log(`   status    ${current?.status}  (received ${current?.receivedAmount} / ${current?.expectedAmount}) — ${((Date.now() - t0) / 1000).toFixed(1)}s from submit to reconciled`);
+  if (current?.status !== "PAID") fail(`invoice not PAID after 60s (status: ${current?.status})`);
+  console.log(
+    `   status    ${current?.status}  (received ${current?.receivedAmount} / ${current?.expectedAmount}) — ${((Date.now() - t0) / 1000).toFixed(1)}s from submit to reconciled`,
+  );
   if (!current?.txHashes.includes(pay.txHash)) fail("matched tx hash differs from the submitted one");
 
   step("5. verify signed webhook");
@@ -115,7 +136,11 @@ try {
   console.log(`   ${got?.body.type} -> ${got?.body.invoice.status}, X-Signature-256 valid ✓`);
 
   step("6. settle: pay the merchant out of the treasury");
-  const settled = await call<{ amount: string; to: string; txHash: string; explorerUrl: string }>("POST", `/invoices/${invoice.id}/settle`, {});
+  const settled = await call<{ amount: string; to: string; txHash: string; explorerUrl: string }>(
+    "POST",
+    `/invoices/${invoice.id}/settle`,
+    {},
+  );
   console.log(`   paid out  ${settled.amount} -> ${settled.to}\n   tx hash   ${settled.txHash}`);
   const after = await call<Invoice>("GET", `/invoices/${invoice.id}`);
   if (after.settledAmount !== after.receivedAmount) fail(`settled ${after.settledAmount} != received ${after.receivedAmount}`);

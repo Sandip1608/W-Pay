@@ -1,6 +1,6 @@
-import { log, type Config } from "./config";
+import { type Config, log } from "./config";
 import type { Db, RefundRow } from "./db";
-import { StellarError, fromStroops, submitTreasuryWithdraw } from "./stellar";
+import { fromStroops, StellarError, submitTreasuryWithdraw } from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 /** Overpayment refunds that are sent or possibly in flight: this money is not the merchant's. */
@@ -33,7 +33,14 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
         stroops: BigInt(row.amount),
       });
       db.updateRefund(row.id, "SENT", tx.txHash, null);
-      log("info", "refund sent", { refundId: row.id, reason: row.reason, to: row.to_address, amount: fromStroops(row.amount), txHash: tx.txHash, invoiceId: row.invoice_id });
+      log("info", "refund sent", {
+        refundId: row.id,
+        reason: row.reason,
+        to: row.to_address,
+        amount: fromStroops(row.amount),
+        txHash: tx.txHash,
+        invoiceId: row.invoice_id,
+      });
 
       const invoice = row.invoice_id ? db.getInvoice(row.invoice_id) : undefined;
       if (invoice?.webhook_url) {
@@ -51,13 +58,24 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
               muxedId: invoice.muxed_id,
               wAddress: invoice.w_address,
             },
-            refund: { id: row.id, reason: row.reason, to: row.to_address, amount: fromStroops(row.amount), assetContractId: row.asset_contract_id, txHash: tx.txHash, ledger: tx.ledger, eventId: row.event_id },
+            refund: {
+              id: row.id,
+              reason: row.reason,
+              to: row.to_address,
+              amount: fromStroops(row.amount),
+              assetContractId: row.asset_contract_id,
+              txHash: tx.txHash,
+              ledger: tx.ledger,
+              eventId: row.event_id,
+            },
           }),
         );
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const definite = err instanceof StellarError && ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS"].includes(err.code);
+      const definite =
+        err instanceof StellarError &&
+        ["SIMULATION_FAILED", "SUBMIT_FAILED", "TX_FAILED", "SIGNER_NOT_FOUND", "INVALID_PAYOUT_ADDRESS"].includes(err.code);
       // Unknown outcome stays PENDING (and attempted), so it is never sent twice.
       if (definite) db.updateRefund(row.id, "FAILED", null, message);
       log("error", "refund failed", { refundId: row.id, error: message, definite });

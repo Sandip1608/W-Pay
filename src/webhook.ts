@@ -24,7 +24,7 @@ export const createWebhookDispatcher = (db: Db, secret: string) => {
 
   const deliver = async (deliveryId: number): Promise<void> => {
     const row = db.getDelivery(deliveryId);
-    if (!row || row.status !== "PENDING") return;
+    if (row?.status !== "PENDING") return;
 
     let attempts = row.attempts;
     let statusCode: number | null = null;
