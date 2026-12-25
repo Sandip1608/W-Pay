@@ -1,0 +1,64 @@
+# Contributing
+
+W-Pay: invoice reconciliation on Stellar CAP-84 muxed contract addresses (`W...`). TypeScript, Express 5,
+better-sqlite3, `@stellar/stellar-sdk` 17, run with `tsx` (no build step). Node ≥ 20.
+
+## Run
+
+```bash
+npm install
+npm run demo        # setup .env (idempotent) + API + poller + dashboard on http://127.0.0.1:3000
+npm run start       # same, without the setup step
+npm run setup       # only write .env (friendbot payer + derived treasury address)
+npm run treasury:deploy   # deploy contracts/treasury to TREASURY_CONTRACT_ID (idempotent; build wasm first)
+npm run treasury -- balance | withdraw <amount> [to]
+```
+
+`PORT`, `HOST`, `DB_PATH`, `POLL_INTERVAL_MS` are env-overridable. State lives in `data/w-pay.db`; delete the
+file to reset.
+
+## Test / verify
+
+There is no unit-test suite. Verification is against real testnet:
+
+```bash
+npm run typecheck   # tsc --noEmit, strict — must be clean
+npm run demo:e2e    # creates invoice → real SAC transfer to W... → waits for PAID → checks webhook HMAC
+```
+
+`demo:e2e` is self-contained (own port, temp DB, local webhook receiver), exits 0 on success and prints the
+tx hash. It needs network access to `soroban-testnet.stellar.org` (and `friendbot.stellar.org` on first run).
+Expect ~10–15 s.
+
+Manual checks worth repeating after touching the poller:
+
+- **Dedup:** stop the server, rewind `sync_state.events_cursor` to `<(ledger << 32)>-0` for an older ledger,
+  restart. `events` row count and invoice amounts must not change.
+- **Stale cursor:** set the cursor to a ledger below RPC retention (e.g. ledger 100), restart. Expect one
+  `warn` log "saved cursor is behind RPC retention" and a fresh cursor.
+- **Under/over-pay:** `POST /api/invoices/:id/pay-test` with `{"amount":"0.5"}`.
+
+## Invariants — do not break
+
+1. `W...` is only ever the `to` argument of a token `transfer`. Never a tx/op source, auth signer, `from`,
+   storage key, or balance-query address.
+2. Validate `W...` with `StrKey.isValidMuxedContract`; never branch on the first character.
+3. Invoices change **only** from on-chain events seen by the poller. `pay-test` must not write invoice state.
+   Never mock or synthesize events.
+4. An event credits an invoice only if `event.contractId === invoice.asset_contract_id`.
+5. `events.id` (RPC event id) stays the primary key; event insert + invoice update + delivery enqueue stay in
+   one SQLite transaction; the cursor is saved after the page is applied.
+6. `uint64` ids and `i128` amounts are `bigint` in code and decimal `TEXT` in SQLite / JSON. Never `number`.
+7. Webhook signature is computed over the exact stored payload string that is sent as the body.
+
+## Out of scope (do not add)
+
+More Soroban contracts beyond the minimal `contracts/treasury` sweep wallet, auth/API keys/multi-tenancy, `M...` or memo matching, mainnet custody or key vaults,
+Postgres/Redis/Docker, frontend frameworks.
+
+## Conventions
+
+- Strict TS, no `any`. Zod at every input boundary (env, request bodies, query).
+- API errors: `{ code, message, details }` via `ApiError`.
+- Logs are single-line JSON through `log()` in `src/config.ts`. Never log secrets.
+- `.env` holds a testnet secret and is gitignored — keep it that way.
