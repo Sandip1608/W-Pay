@@ -89,3 +89,28 @@ export const buildPaymentSchema = z.object({
   amount: amountSchema.optional(),
 });
 export const submitPaymentSchema = z.object({ signedXdr: z.string().min(1).max(20_000) });
+
+const assetFields = {
+  asset: createInvoiceSchema.shape.asset,
+  assetContractId: createInvoiceSchema.shape.assetContractId,
+};
+
+export const createDepositAddressSchema = z.object({
+  customerRef: z.string().trim().min(1).max(120),
+  ...assetFields,
+  webhookUrl: createInvoiceSchema.shape.webhookUrl,
+});
+
+export const createLinkSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  ...assetFields,
+  amount: amountSchema.optional(),
+  fiatAmount: createInvoiceSchema.shape.fiatAmount,
+  fiatCurrency: createInvoiceSchema.shape.fiatCurrency,
+  webhookUrl: createInvoiceSchema.shape.webhookUrl,
+});
+
+export const openTabSchema = z.object({
+  // Where the unused balance goes when the tab is closed. Default: the first address that funds it.
+  refundAddress: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address").optional(),
+});

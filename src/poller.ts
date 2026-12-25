@@ -144,9 +144,13 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
             : invoice.asset_contract_id !== assetContractId
               ? "ASSET_MISMATCH"
               : // Judged by the ledger close time of the payment, not by when we happened to poll it.
-                invoice.expires_at && Date.parse(event.ledgerClosedAt) > Date.parse(invoice.expires_at)
+                (invoice.expires_at && Date.parse(event.ledgerClosedAt) > Date.parse(invoice.expires_at)) ||
+                  // A closed tab takes no more money: whatever arrives goes straight back.
+                  (invoice.kind === "tab" && db.getTab(invoice.id)?.closed_at)
                 ? "EXPIRED"
                 : "MATCHED";
+      // Deposit addresses and tabs have no expected amount: every deposit is credited in full.
+      const open = invoice !== undefined && invoice.kind !== "invoice";
 
       const inserted = db.insertEvent({
         id: event.id,
@@ -169,7 +173,8 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
           // For a credited deposit the merchant chose the asset; otherwise only refund tokens we know are real.
           assetKnown: knownAssets.has(assetContractId),
           receivedBefore: BigInt(invoice?.received_amount ?? "0"),
-          expected: BigInt(invoice?.expected_amount ?? "0"),
+          // No expected amount means nothing can be "too much".
+          expected: open ? decoded.amount + BigInt(invoice?.received_amount ?? "0") : BigInt(invoice?.expected_amount ?? "0"),
           min: refundMin,
         });
         if (refund) {
@@ -190,8 +195,10 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       }
 
       const received = BigInt(invoice.received_amount) + decoded.amount;
-      const next = computeStatus(received, BigInt(invoice.expected_amount));
+      const next = open ? "PAID" : computeStatus(received, BigInt(invoice.expected_amount));
       db.updateInvoice(invoice.id, received.toString(), next);
+      // Unused tab balance goes back to whoever funded it first, unless the opener named an address.
+      if (invoice.kind === "tab" && isValidPayoutAddress(decoded.from)) db.setTabRefundAddress(invoice.id, decoded.from);
       log("info", "payment reconciled", {
         invoiceId: invoice.id,
         orderRef: invoice.order_ref,
@@ -201,14 +208,17 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         toMuxedId: invoice.muxed_id,
       });
 
-      if (next !== invoice.status) result.statusChange = { invoiceId: invoice.id, status: next };
-      if (next !== invoice.status && invoice.webhook_url) {
+      // A deposit address reports every deposit; an invoice reports changes of status.
+      const notify = invoice.kind === "deposit" || next !== invoice.status;
+      if (notify) result.statusChange = { invoiceId: invoice.id, status: next };
+      if (notify && invoice.webhook_url) {
         result.deliveryIds.push(
           webhooks.enqueue(invoice.id, invoice.webhook_url, {
-            type: "invoice.status_changed",
+            type: invoice.kind === "deposit" ? "deposit.received" : "invoice.status_changed",
             createdAt: new Date().toISOString(),
             invoice: {
               id: invoice.id,
+              kind: invoice.kind,
               orderRef: invoice.order_ref,
               status: next,
               previousStatus: invoice.status,

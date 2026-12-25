@@ -72,6 +72,13 @@ Manual checks worth repeating after touching the poller:
 14. A fiat-priced invoice stores the fiat amount, currency and the rate it was converted at, always has an
     expiry, and is refused when no current rate is available. Conversion rounds up and uses integers only.
 15. Only `GET /api/public/*` is readable cross-origin. Keyed endpoints never send CORS headers.
+16. Deposit addresses and tabs are rows in `invoices` with `kind` set, so they share events, webhooks, refunds
+    and payouts. They have no expected amount: a credited deposit to one is never an overpayment.
+17. A tab request checks the balance and records the debit in one SQLite transaction. Closing a tab and
+    queuing its refund are one transaction too. A closed tab credits nothing (the deposit is refunded).
+18. A tab pays out only what was spent; its unspent balance belongs to whoever funded it. Funding a tab never
+    triggers `AUTO_SETTLE`.
+19. Tab tokens are stored as SHA-256 only, like API keys, and a tab is addressed by id *and* token.
 
 ## Out of scope (do not add)
 

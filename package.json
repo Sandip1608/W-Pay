@@ -12,6 +12,7 @@
     "treasury": "tsx scripts/treasury.ts",
     "fund:usdc": "tsx scripts/fund-usdc.ts",
     "agent:402": "tsx scripts/agent-402.ts",
+    "agent:tab": "tsx scripts/agent-tab.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",

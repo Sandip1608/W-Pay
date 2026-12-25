@@ -89,7 +89,7 @@ const payTest = async () => {
   message = { text: "Submitting a real testnet transfer…", kind: "" };
   last = ""; refresh();
   try {
-    const tx = await api(`/api/invoices/${id}/pay-test`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const tx = await api(`/api/invoices/${id}/pay-test`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(openKind ? { amount: openAmount } : {}) });
     message = { text: `Sent ${tx.amount}. Waiting for the network event…`, kind: "ok" };
   } catch (err) {
     message = { text: `Payment failed: ${err.message}`, kind: "err" };
@@ -111,7 +111,7 @@ const payWallet = async () => {
     if (access.error || !access.address) throw new Error(access.error?.message || "the wallet did not share an address");
     message = { text: "Preparing the payment…", kind: "" }; last = ""; refresh();
     const post = (url, body) => api(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const built = await post(`/api/public/invoices/${id}/payment-tx`, { from: access.address });
+    const built = await post(`/api/public/invoices/${id}/payment-tx`, { from: access.address, ...(openKind ? { amount: openAmount } : {}) });
     message = { text: `Approve ${built.amount} in your wallet…`, kind: "" }; last = ""; refresh();
     const signed = await wallet.signTransaction(built.unsignedXdr, { networkPassphrase: built.networkPassphrase, address: access.address });
     if (signed.error || !signed.signedTxXdr) throw new Error(signed.error?.message || "the wallet did not sign the payment");
@@ -130,10 +130,16 @@ const countdown = (iso) => {
   return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
+// Deposit addresses and prepaid tabs have no fixed amount: the payer chooses one.
+let openKind = false;
+let openAmount = "1";
+const KIND_TITLE = { deposit: "Deposit address", tab: "Prepaid tab" };
+
 const render = (inv) => {
+  openKind = inv.kind !== "invoice";
   const card = document.getElementById("card");
-  document.title = `${inv.expectedAmount} ${inv.asset} — ${inv.orderRef} — W-Pay`;
-  const settled = inv.status === "PAID" || inv.status === "OVERPAID";
+  document.title = openKind ? `${KIND_TITLE[inv.kind]} — ${inv.orderRef} — W-Pay` : `${inv.expectedAmount} ${inv.asset} — ${inv.orderRef} — W-Pay`;
+  const settled = !openKind && (inv.status === "PAID" || inv.status === "OVERPAID");
   const closed = settled || inv.expired;
   const refundLines = inv.refunds.map((r) => el("div", {},
     r.explorerUrl ? el("a", { className: "mono", href: r.explorerUrl, target: "_blank", rel: "noopener", textContent: "refund ↗" }) : el("span", { textContent: `refund ${r.status.toLowerCase()}` }),
@@ -150,7 +156,7 @@ const render = (inv) => {
   walletBtn.addEventListener("click", payWallet);
   const buttons = el("div", { className: "row" }, walletBtn, copy);
   if (inv.testPayAvailable && !closed) {
-    const b = el("button", { className: "ghost", type: "button", disabled: paying, textContent: `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
+    const b = el("button", { className: "ghost", type: "button", disabled: paying, textContent: openKind ? "Demo: send it from the test wallet" : `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
     b.addEventListener("click", payTest);
     buttons.append(b);
   }
@@ -167,8 +173,14 @@ const render = (inv) => {
       el("div", {},
         inv.merchantName ? el("div", { className: "merchant", textContent: inv.merchantName }) : null,
         el("div", { className: "order", textContent: inv.orderRef })),
-      el("span", { className: `badge ${inv.expired ? "PENDING" : inv.status}`, textContent: inv.expired ? "EXPIRED" : inv.status })),
-    inv.fiat
+      openKind
+        ? el("span", { className: "badge PAID", textContent: "OPEN" })
+        : el("span", { className: `badge ${inv.expired ? "PENDING" : inv.status}`, textContent: inv.expired ? "EXPIRED" : inv.status })),
+    openKind
+      ? el("div", {},
+          el("div", { className: "amount" }, inv.receivedAmount, el("small", { textContent: `${inv.asset} received` })),
+          el("div", { className: "note", textContent: `${KIND_TITLE[inv.kind]}: send any amount, as often as you like. Every deposit is credited to this address.` }))
+      : inv.fiat
       ? el("div", {},
           el("div", { className: "amount" }, `${FIAT_SIGN[inv.fiat.currency] || ""}${inv.fiat.amount}`, el("small", { textContent: inv.fiat.currency })),
           el("div", { className: "note", textContent: `= ${inv.expectedAmount} ${inv.asset} at ${Number(inv.fiat.rate)} ${inv.fiat.currency} per ${inv.asset}${!closed && inv.expiresAt ? ` · price held for ${countdown(inv.expiresAt)}` : ""}` }))
@@ -181,17 +193,25 @@ const render = (inv) => {
             : "Payment received. You can close this page." }))
       : inv.expired ? el("div", { className: "done" }, el("div", { textContent: inv.autoRefund ? "This invoice has expired. Anything sent to it now is refunded automatically." : "This invoice has expired. Please ask the merchant for a new one." }))
       : el("div", { className: "qr" }, el("img", { src: `/api/public/invoices/${id}/qr.svg`, alt: "QR code of the payment address" })),
-    el("div", {},
+    openKind ? null : el("div", {},
       el("div", { className: "label", textContent: `Received ${inv.receivedAmount} of ${inv.expectedAmount} ${inv.asset}` }),
       el("div", { className: "progress" }, el("i", { style: `width:${pct}%` }))),
     closed ? null : el("div", {},
-      el("div", { className: "label", textContent: `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
+      el("div", { className: "label", textContent: openKind ? `Send ${inv.asset} to` : `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
       el("div", { className: "addr", textContent: inv.wAddress })),
+    openKind ? amountInput(inv) : null,
     closed ? null : buttons,
     el("div", { className: `msg ${message.kind}`, role: "status", textContent: message.text }),
     payments,
     closed ? null : el("div", { className: "note", textContent: "No memo needed: this address is unique to this invoice. Use a wallet that supports Stellar muxed contract (W…) addresses. This page updates by itself once the payment is seen on the network." }),
   ].filter(Boolean));
+};
+
+const amountInput = (inv) => {
+  const input = el("input", { type: "text", inputMode: "decimal", value: openAmount, ariaLabel: `Amount in ${inv.asset}` });
+  input.style.cssText = "width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #dcdad2;border-radius:8px;font:inherit";
+  input.addEventListener("input", () => { openAmount = input.value.trim(); });
+  return el("div", {}, el("div", { className: "label", textContent: `Amount to send with the buttons below (${inv.asset})` }), input);
 };
 
 const refresh = async () => {

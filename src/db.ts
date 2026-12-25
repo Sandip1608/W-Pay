@@ -6,7 +6,41 @@ export type InvoiceStatus = "PENDING" | "UNDERPAID" | "PAID" | "OVERPAID";
 export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
 export type SettlementStatus = "PENDING" | "SENT" | "FAILED";
 export type EventMatch = "MATCHED" | "NO_MUXED_ID" | "UNKNOWN_MUXED_ID" | "ASSET_MISMATCH" | "EXPIRED";
-export type RefundReason = "OVERPAYMENT" | "UNKNOWN_INVOICE" | "WRONG_ASSET" | "EXPIRED";
+export type RefundReason = "OVERPAYMENT" | "UNKNOWN_INVOICE" | "WRONG_ASSET" | "EXPIRED" | "TAB_CLOSED";
+/**
+ * What a W... address is for. All three are rows in `invoices`, so events, webhooks, refunds and
+ * payouts work the same way for each:
+ *  - invoice: one expected amount, paid once;
+ *  - deposit: a customer's permanent deposit address — any number of deposits, no expected amount;
+ *  - tab:     a prepaid balance that pay-per-request calls draw down without a transaction each.
+ */
+export type InvoiceKind = "invoice" | "deposit" | "tab";
+
+export interface TabRow {
+  invoice_id: string;
+  token_hash: string;
+  /** Total drawn down so far, in stroops. Balance = received − spent − refunded on close. */
+  spent: string;
+  requests: number;
+  /** Where the unused balance goes on close: set by the opener, else the first address that funded it. */
+  refund_address: string | null;
+  closed_at: string | null;
+}
+
+export interface PaymentLinkRow {
+  id: string;
+  merchant_id: string;
+  title: string;
+  asset_contract_id: string;
+  /** Exactly one of amount (stroops) or fiat_amount + fiat_currency is set. */
+  amount: string | null;
+  fiat_amount: string | null;
+  fiat_currency: string | null;
+  webhook_url: string | null;
+  active: number;
+  uses: number;
+  created_at: string;
+}
 export type RefundStatus = "PENDING" | "SENT" | "FAILED";
 
 // uint64 ids and i128 amounts do not fit SQLite's signed 64-bit INTEGER, so both are stored as decimal TEXT.
@@ -51,6 +85,7 @@ export interface RefundRow {
 
 export interface InvoiceRow {
   id: string;
+  kind: InvoiceKind;
   merchant_id: string | null;
   order_ref: string;
   asset_contract_id: string;
@@ -204,6 +239,34 @@ CREATE TABLE IF NOT EXISTS paywall_access (
 );
 `;
 
+const LATE_SCHEMA = `
+-- Prepaid balances for pay-per-request. Only the SHA-256 of the access token is stored.
+CREATE TABLE IF NOT EXISTS tabs (
+  invoice_id     TEXT PRIMARY KEY REFERENCES invoices (id),
+  token_hash     TEXT NOT NULL UNIQUE,
+  spent          TEXT NOT NULL DEFAULT '0',
+  requests       INTEGER NOT NULL DEFAULT 0,
+  refund_address TEXT,
+  closed_at      TEXT
+);
+
+-- Reusable links: every visit creates a fresh invoice (and so a fresh W... address).
+CREATE TABLE IF NOT EXISTS payment_links (
+  id                TEXT PRIMARY KEY,
+  merchant_id       TEXT NOT NULL REFERENCES merchants (id),
+  title             TEXT NOT NULL,
+  asset_contract_id TEXT NOT NULL,
+  amount            TEXT,
+  fiat_amount       TEXT,
+  fiat_currency     TEXT,
+  webhook_url       TEXT,
+  active            INTEGER NOT NULL DEFAULT 1,
+  uses              INTEGER NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_links_merchant ON payment_links (merchant_id, created_at DESC);
+`;
+
 const now = (): string => new Date().toISOString();
 
 export const openDb = (dbPath: string) => {
@@ -221,20 +284,41 @@ export const openDb = (dbPath: string) => {
   for (const col of ["fiat_amount", "fiat_currency", "fiat_rate"]) {
     if (!invoiceCols.some((c) => c.name === col)) sql.exec(`ALTER TABLE invoices ADD COLUMN ${col} TEXT`);
   }
+  if (!invoiceCols.some((c) => c.name === "kind")) sql.exec("ALTER TABLE invoices ADD COLUMN kind TEXT NOT NULL DEFAULT 'invoice'");
+  sql.exec(LATE_SCHEMA);
   const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
   if (!settlementCols.some((c) => c.name === "breakdown")) sql.exec("ALTER TABLE settlements ADD COLUMN breakdown TEXT");
   sql.exec("CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices (merchant_id, created_at DESC)");
 
   const stmts = {
     insertInvoice: sql.prepare(
-      `INSERT INTO invoices (id, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, fiat_amount, fiat_currency, fiat_rate, created_at, updated_at)
-       VALUES (@id, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @fiat_amount, @fiat_currency, @fiat_rate, @ts, @ts)`,
+      `INSERT INTO invoices (id, kind, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, fiat_amount, fiat_currency, fiat_rate, created_at, updated_at)
+       VALUES (@id, @kind, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @fiat_amount, @fiat_currency, @fiat_rate, @ts, @ts)`,
     ),
     invoiceById: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE id = ?"),
     invoiceByMuxedId: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE muxed_id = ?"),
     listInvoices: sql.prepare<[string, number], InvoiceRow>(
-      "SELECT * FROM invoices WHERE merchant_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+      "SELECT * FROM invoices WHERE merchant_id = ? AND kind = 'invoice' ORDER BY created_at DESC, rowid DESC LIMIT ?",
     ),
+    listByKind: sql.prepare<[string, InvoiceKind, number], InvoiceRow>(
+      "SELECT * FROM invoices WHERE merchant_id = ? AND kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    ),
+    insertTab: sql.prepare("INSERT INTO tabs (invoice_id, token_hash, refund_address) VALUES (?, ?, ?)"),
+    tabById: sql.prepare<[string], TabRow>("SELECT * FROM tabs WHERE invoice_id = ?"),
+    tabByTokenHash: sql.prepare<[string], TabRow>("SELECT * FROM tabs WHERE token_hash = ?"),
+    spendTab: sql.prepare("UPDATE tabs SET spent = ?, requests = requests + 1 WHERE invoice_id = ? AND closed_at IS NULL"),
+    setTabRefundAddress: sql.prepare("UPDATE tabs SET refund_address = ? WHERE invoice_id = ? AND refund_address IS NULL"),
+    closeTab: sql.prepare("UPDATE tabs SET closed_at = ? WHERE invoice_id = ? AND closed_at IS NULL"),
+    insertLink: sql.prepare(
+      `INSERT INTO payment_links (id, merchant_id, title, asset_contract_id, amount, fiat_amount, fiat_currency, webhook_url, created_at)
+       VALUES (@id, @merchant_id, @title, @asset_contract_id, @amount, @fiat_amount, @fiat_currency, @webhook_url, @ts)`,
+    ),
+    linkById: sql.prepare<[string], PaymentLinkRow>("SELECT * FROM payment_links WHERE id = ?"),
+    listLinks: sql.prepare<[string], PaymentLinkRow>(
+      "SELECT * FROM payment_links WHERE merchant_id = ? ORDER BY created_at DESC, rowid DESC",
+    ),
+    useLink: sql.prepare("UPDATE payment_links SET uses = uses + 1 WHERE id = ?"),
+    deactivateLink: sql.prepare("UPDATE payment_links SET active = 0 WHERE id = ? AND merchant_id = ?"),
     insertMerchant: sql.prepare("INSERT INTO merchants (id, name, api_key_hash, payout_address, created_at) VALUES (?, ?, ?, ?, ?)"),
     merchantById: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE id = ?"),
     merchantByKeyHash: sql.prepare<[string], MerchantRow>("SELECT * FROM merchants WHERE api_key_hash = ?"),
@@ -309,9 +393,10 @@ export const openDb = (dbPath: string) => {
 
     insertInvoice: (
       i: Pick<InvoiceRow, "id" | "order_ref" | "asset_contract_id" | "expected_amount" | "muxed_id" | "w_address" | "webhook_url"> &
-        Partial<Pick<InvoiceRow, "merchant_id" | "expires_at" | "splits" | "fiat_amount" | "fiat_currency" | "fiat_rate">>,
+        Partial<Pick<InvoiceRow, "kind" | "merchant_id" | "expires_at" | "splits" | "fiat_amount" | "fiat_currency" | "fiat_rate">>,
     ) =>
       stmts.insertInvoice.run({
+        kind: "invoice",
         merchant_id: null,
         expires_at: null,
         splits: null,
@@ -324,6 +409,29 @@ export const openDb = (dbPath: string) => {
     getInvoice: (id: string) => stmts.invoiceById.get(id),
     getInvoiceByMuxedId: (muxedId: string) => stmts.invoiceByMuxedId.get(muxedId),
     listInvoices: (merchantId: string, limit: number) => stmts.listInvoices.all(merchantId, limit),
+    listByKind: (merchantId: string, kind: InvoiceKind, limit: number) => stmts.listByKind.all(merchantId, kind, limit),
+
+    insertTab: (invoiceId: string, tokenHash: string, refundAddress: string | null) =>
+      stmts.insertTab.run(invoiceId, tokenHash, refundAddress),
+    getTab: (invoiceId: string) => stmts.tabById.get(invoiceId),
+    getTabByTokenHash: (hash: string) => stmts.tabByTokenHash.get(hash),
+    /** Records one paid request. False when the tab is closed. Call inside a transaction that checked the balance. */
+    spendTab: (invoiceId: string, spentAfter: string): boolean => stmts.spendTab.run(spentAfter, invoiceId).changes === 1,
+    setTabRefundAddress: (invoiceId: string, address: string) => stmts.setTabRefundAddress.run(address, invoiceId),
+    /** True exactly once per tab. */
+    closeTab: (invoiceId: string): boolean => stmts.closeTab.run(now(), invoiceId).changes === 1,
+
+    insertLink: (
+      l: Pick<
+        PaymentLinkRow,
+        "id" | "merchant_id" | "title" | "asset_contract_id" | "amount" | "fiat_amount" | "fiat_currency" | "webhook_url"
+      >,
+    ) => stmts.insertLink.run({ ...l, ts: now() }),
+    getLink: (id: string) => stmts.linkById.get(id),
+    listLinks: (merchantId: string) => stmts.listLinks.all(merchantId),
+    useLink: (id: string) => stmts.useLink.run(id),
+    deactivateLink: (id: string, merchantId: string): boolean => stmts.deactivateLink.run(id, merchantId).changes === 1,
+
     updateInvoice: (id: string, received: string, status: InvoiceStatus) => stmts.updateInvoice.run(received, status, now(), id),
 
     /** Returns false when the event id was already stored (duplicate). */

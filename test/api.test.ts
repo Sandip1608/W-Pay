@@ -334,3 +334,128 @@ test("wallet payment endpoints validate the payer and refuse foreign transaction
   assert.equal(script.status, 200);
   assert.ok(script.text.includes("freighterApi"));
 });
+
+test("deposit addresses: permanent per customer, listed apart from invoices, owned by one merchant", async () => {
+  const m = await signup("Exchange");
+  const other = await signup("Rival");
+  const a = await call("POST", "/api/deposit-addresses", { customerRef: "user-1042", asset: "USDC" }, m.apiKey);
+  assert.equal(a.status, 201);
+  assert.equal(a.json.kind, "deposit");
+  assert.equal(a.json.customerRef, "user-1042");
+  assert.equal(a.json.expectedAmount, undefined);
+  assert.equal((await call("GET", `/api/decode/${a.json.wAddress}`)).json.contractId, TREASURY);
+  const b = (await call("POST", "/api/deposit-addresses", { customerRef: "user-1043", asset: "USDC" }, m.apiKey)).json;
+  assert.notEqual(a.json.wAddress, b.wAddress);
+
+  // What the poller does on two deposits: the address stays open and keeps its total.
+  server.db.updateInvoice(a.json.id, "250000000", "PAID");
+  const list = (await call("GET", "/api/deposit-addresses", undefined, m.apiKey)).json.depositAddresses;
+  assert.deepEqual(list.map((d: { customerRef: string }) => d.customerRef).sort(), ["user-1042", "user-1043"]);
+  assert.equal(list.find((d: { id: string }) => d.id === a.json.id).receivedAmount, "25");
+  assert.equal((await call("GET", "/api/invoices", undefined, m.apiKey)).json.invoices.length, 0);
+  assert.equal((await call("GET", "/api/deposit-addresses", undefined, other.apiKey)).json.depositAddresses.length, 0);
+  assert.equal((await call("POST", `/api/invoices/${a.json.id}/settle`, undefined, other.apiKey)).status, 404);
+  assert.equal((await call("GET", `/api/public/invoices/${a.json.id}`)).json.kind, "deposit");
+  // No fixed amount, so a prepared payment must name one.
+  const noAmount = await call("POST", `/api/public/invoices/${a.json.id}/payment-tx`, { from: Keypair.random().publicKey() });
+  assert.equal(noAmount.json.code, "AMOUNT_REQUIRED");
+  assert.equal((await call("POST", "/api/deposit-addresses", { customerRef: "x", asset: "USDC" })).status, 401);
+});
+
+test("payment links mint a fresh invoice per visit and can be switched off", async () => {
+  const m = await signup("Cafe");
+  const link = await call(
+    "POST",
+    "/api/payment-links",
+    { title: "Flat white", asset: "XLM", fiatAmount: "5", fiatCurrency: "USD" },
+    m.apiKey,
+  );
+  assert.equal(link.status, 201);
+  assert.match(link.json.url, /\/l\/[\w-]{12}$/);
+  const visit = async () => {
+    const res = await fetch(`${base}/l/${link.json.id}`, { redirect: "manual" });
+    return { status: res.status, to: res.headers.get("location") ?? "" };
+  };
+  const [v1, v2] = [await visit(), await visit()];
+  assert.equal(v1.status, 303);
+  assert.match(v1.to, /^\/pay\//);
+  assert.notEqual(v1.to, v2.to);
+  const invoices = (await call("GET", "/api/invoices", undefined, m.apiKey)).json.invoices;
+  assert.deepEqual(invoices.map((i: { orderRef: string }) => i.orderRef).sort(), ["Flat white #1", "Flat white #2"]);
+  assert.ok(
+    invoices.every((i: { expectedAmount: string; fiat: { amount: string } }) => i.expectedAmount === "40" && i.fiat.amount === "5"),
+  );
+  assert.notEqual(invoices[0].wAddress, invoices[1].wAddress);
+  assert.equal((await call("GET", "/api/payment-links", undefined, m.apiKey)).json.paymentLinks[0].uses, 2);
+
+  const fixed = (await call("POST", "/api/payment-links", { title: "Tip", asset: "XLM", amount: "2" }, m.apiKey)).json;
+  assert.equal(fixed.amount, "2");
+  assert.equal((await call("POST", "/api/payment-links", { title: "Bad", asset: "XLM" }, m.apiKey)).status, 400);
+  const other = await signup("Stranger");
+  assert.equal((await call("DELETE", `/api/payment-links/${link.json.id}`, undefined, other.apiKey)).status, 404);
+  assert.equal((await call("DELETE", `/api/payment-links/${link.json.id}`, undefined, m.apiKey)).status, 204);
+  assert.equal((await visit()).status, 404);
+});
+
+test("prepaid tab: fund once, pay per request with no transaction, refund what is left on close", async () => {
+  const tabAuth = (token: string) => ({ authorization: `Tab ${token}` });
+  const opened = await call("POST", "/api/tabs", {});
+  assert.equal(opened.status, 201);
+  const { id, token, payTo } = opened.json;
+  assert.match(token, /^wtab_/);
+  assert.equal((await call("GET", `/api/decode/${payTo}`)).json.contractId, TREASURY);
+  assert.equal(server.db.getTab(id)?.token_hash.length, 64); // only the hash is stored
+
+  const url = "/api/paywall/premium";
+  const empty = await call("GET", url, undefined, undefined, tabAuth(token));
+  assert.equal(empty.status, 402);
+  assert.deepEqual([empty.json.details.payTo, empty.json.details.balance], [payTo, "0"]);
+  assert.equal((await call("GET", url, undefined, undefined, tabAuth("wtab_nope"))).status, 401);
+  assert.equal((await call("GET", `/api/tabs/${id}`)).status, 404);
+  const second = (await call("POST", "/api/tabs", {})).json;
+  assert.equal((await call("GET", `/api/tabs/${id}`, undefined, undefined, tabAuth(second.token))).status, 404);
+
+  // What the poller does when a 0.12 XLM top-up lands: credit it and remember the funder.
+  const funder = Keypair.random().publicKey();
+  server.db.insertEvent({
+    id: "0000000000000001-0000000001",
+    invoice_id: id,
+    match: "MATCHED",
+    tx_hash: "ab".repeat(32),
+    ledger: 1,
+    ledger_closed_at: new Date().toISOString(),
+    asset_contract_id: server.db.getInvoice(id)?.asset_contract_id ?? "",
+    from_address: funder,
+    amount: "1200000",
+    to_muxed_id: server.db.getInvoice(id)?.muxed_id ?? null,
+  });
+  server.db.updateInvoice(id, "1200000", "PAID");
+  server.db.setTabRefundAddress(id, funder);
+
+  // 0.12 buys two 0.05 requests; the third is refused, and nothing was sent on-chain for any of them.
+  const r1 = await call("GET", url, undefined, undefined, tabAuth(token));
+  const r2 = await call("GET", url, undefined, undefined, tabAuth(token));
+  assert.deepEqual([r1.status, r1.json.paidWith.balanceLeft, r2.status, r2.json.paidWith.balanceLeft], [200, "0.07", 200, "0.02"]);
+  const r3 = await call("GET", url, undefined, undefined, tabAuth(token));
+  assert.deepEqual([r3.status, r3.json.details.balance], [402, "0.02"]);
+  const state = (await call("GET", `/api/tabs/${id}`, undefined, undefined, tabAuth(token))).json;
+  assert.deepEqual([state.deposited, state.spent, state.balance, state.requests], ["0.12", "0.1", "0.02", 2]);
+
+  // Closing queues exactly the unspent 0.02 back to the funder, and the tab stops working.
+  const closed = await call("POST", `/api/tabs/${id}/close`, undefined, undefined, tabAuth(token));
+  assert.equal(closed.status, 200);
+  assert.deepEqual(
+    [closed.json.closed, closed.json.balance, closed.json.refund.amount, closed.json.refund.to],
+    [true, "0", "0.02", funder],
+  );
+  assert.equal((await call("GET", url, undefined, undefined, tabAuth(token))).json.code, "TAB_CLOSED");
+  assert.equal((await call("POST", `/api/tabs/${id}/close`, undefined, undefined, tabAuth(token))).status, 409);
+  assert.equal(server.db.refundsForInvoices([id]).length, 1);
+  await server.refunder.idle();
+});
+
+test("a tab opener can name the refund address, and it must be a real address", async () => {
+  const mine = Keypair.random().publicKey();
+  assert.equal((await call("POST", "/api/tabs", { refundAddress: mine })).json.refundAddress, mine);
+  assert.equal((await call("POST", "/api/tabs", { refundAddress: "nope" })).status, 400);
+});

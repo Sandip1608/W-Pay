@@ -76,10 +76,12 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
       if (!invoice) throw new SettlementError("INVOICE_NOT_FOUND", "invoice not found");
       const merchant = invoice.merchant_id ? db.getMerchant(invoice.merchant_id) : undefined;
       if (!merchant) throw new SettlementError("NO_MERCHANT", "invoice has no merchant to pay out to");
-      const amount =
-        BigInt(invoice.received_amount) -
-        overpaymentRefundStroops(db.refundsForInvoices([invoice.id])) -
-        settledStroops(db.settlementsForInvoices([invoice.id]));
+      // A tab's unspent balance still belongs to whoever funded it: only what was spent is earned.
+      const earned =
+        invoice.kind === "tab"
+          ? BigInt(db.getTab(invoice.id)?.spent ?? "0")
+          : BigInt(invoice.received_amount) - overpaymentRefundStroops(db.refundsForInvoices([invoice.id]));
+      const amount = earned - settledStroops(db.settlementsForInvoices([invoice.id]));
       if (amount <= 0n) throw new SettlementError("NOTHING_TO_SETTLE", "everything received on this invoice was already paid out");
       const lines = splitPayout(
         amount,

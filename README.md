@@ -22,8 +22,10 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 
 - **Online merchants and invoicing tools.** Create an invoice by API, send the customer a checkout link,
   receive a signed webhook when it is paid, and have the money swept to your own account.
-- **Exchanges, custodians and wallets-as-a-service.** Give every user a permanent deposit address and
-  attribute deposits automatically.
+- **Exchanges, custodians and wallets-as-a-service.** Give every user a permanent deposit address
+  (`POST /api/deposit-addresses`), get a webhook per deposit, and sweep the lot in one payout.
+- **People who sell without writing code.** A payment link to paste in a chat, an email or a bio.
+- **APIs and AI agents.** Charge per request, either one payment per call or from a prepaid tab.
 
 Both solve the same problem today in one of two ways, and both hurt:
 
@@ -50,7 +52,12 @@ Both solve the same problem today in one of two ways, and both hurt:
    (`embed.js`) — see [Getting paid from real wallets](#getting-paid-from-real-wallets).
 8. **A CSV export** of invoices, payments, refunds and payouts for bookkeeping (`GET /api/export/invoices.csv`,
    or the button on the dashboard).
-9. **Automatic refunds**, **split payouts** and **pay-per-request** — the section after next.
+9. **Payment links.** `POST /api/payment-links` (or the dashboard) gives one URL to share; every visitor who
+   opens it gets their own invoice and their own `W...` address, so two customers can never be confused.
+10. **Customer deposit addresses.** A permanent `W...` address per customer with no fixed amount: every
+    deposit is credited in full, each one fires a `deposit.received` webhook, and `settle` sweeps what has
+    accumulated. This is the exchange "deposit address + memo" flow without the memo.
+11. **Automatic refunds**, **split payouts**, **pay-per-request** and **prepaid tabs** — the section after next.
 
 ## Getting paid from real wallets
 
@@ -88,7 +95,7 @@ from the signed webhook, not from the browser event. `/example-shop.html?invoice
 ## What the address-per-invoice design makes possible
 
 Every deposit event names the sender and the invoice id, and all funds sit in one contract the service can
-instruct. Three things follow that a memo field or a pile of per-customer accounts cannot do.
+instruct. Four things follow that a memo field or a pile of per-customer accounts cannot do.
 
 ### 1. Mistaken payments refund themselves
 
@@ -134,6 +141,35 @@ the browser. The response shape is this project's own, in the spirit of x402 but
 
 <img src="docs/paywall.png" width="420" alt="Pay-per-request demo: 402, on-chain payment, 200, then 409 on reuse">
 
+### 4. Prepaid tabs: pay once, call thousands of times
+
+Paying on-chain for every request costs a transaction and about five seconds each time. That is fine for one
+call and useless for an agent making hundreds. A tab removes the transaction from the request path:
+
+```
+POST /api/tabs                              → 201  { id, token, payTo: "W..." }
+   (client pays any amount to `payTo`, once)
+GET /api/paywall/premium
+    Authorization: Tab <token>              → 200  { data, paidWith: { balanceLeft, requestsServed } }   ~3 ms
+    (balance below the price)               → 402  { details: { balance, payTo } }   top up the same address
+POST /api/tabs/<id>/close                   → 200  unspent balance sent back on-chain
+```
+
+The tab *is* a `W...` address: topping up is an ordinary transfer from any wallet, with nothing to sign up
+for and no channel contract to open. Requests are debited in the database in the same step that checks the
+balance, so concurrent calls cannot overdraw it. On close, the unspent balance goes back to the address
+named when the tab was opened (or, by default, the first address that funded it), what was spent is paid out
+to the service, and anything sent to the address afterwards is refunded automatically.
+
+On testnet: a tab funded with 0.32 XLM served six requests at a median of 2.7 ms each (against about 5 s for
+a per-request payment), refused the seventh and five concurrent ones, and returned exactly 0.02 XLM on close.
+`npm run agent:tab` does the same as a script; `/paywall.html` has a button for it.
+
+The trade-off is trust: between top-up and close the balance is a number in this service's database, not a
+claim enforced on-chain, exactly like a prepaid balance at any API provider.
+
+<img src="docs/tab.png" width="420" alt="Prepaid tab demo: open, fund once, three instant paid requests, refund on close">
+
 ## Live on testnet
 
 | What | Value |
@@ -150,6 +186,11 @@ the browser. The response shape is this project's own, in the spirit of x402 but
 | USDC sent to an XLM invoice, refunded in USDC | [`94856195…9693df58`](https://stellar.expert/explorer/testnet/tx/94856195cf82b72545adf0237a74376af77f7e1673ea50fa736cbb879693df58) |
 | One payout to three parties: merchant 1.75, seller 0.2, platform 0.05 XLM | [`2530aefc…8fc92fa9`](https://stellar.expert/explorer/testnet/tx/2530aefc312be432a190619bc1647fa2d8584877f34b5bfdf24fd5758fc92fa9) |
 | Invoice priced at 0.25 USD (2.0675169 XLM at the live rate), paid by a wallet-signed transaction relayed by the server | [`2aed3de5…386351ff`](https://stellar.expert/explorer/testnet/tx/2aed3de5d5d303acbb71017c59c412c3911100ce2d655d80265c2070386351ff) |
+| Customer deposit address: two USDC deposits (0.3 + 0.45) swept to the merchant in one payout | [`427d09d5…4b39b506`](https://stellar.expert/explorer/testnet/tx/427d09d56ebf3ab11245bf2ce4edf665e005ff8a88d5a2fc4f48ff984b39b506) |
+| Prepaid tab: the single 0.32 XLM top-up that paid for six requests | [`27f93026…8fadeb00`](https://stellar.expert/explorer/testnet/tx/27f9302635bd22c1ee5857451132e7151e97ba831176888cd1c219978fadeb00) |
+| Prepaid tab closed: the unspent 0.02 XLM returned to the funder | [`3c3169b4…5dccfc48`](https://stellar.expert/explorer/testnet/tx/3c3169b474f001d47e9324629c87b5eacfa7890aaa549d43fcb0f8fd5dccfc48) |
+| Prepaid tab closed: the 0.30 XLM that was spent, paid out to the service | [`13acee10…3c27b662`](https://stellar.expert/explorer/testnet/tx/13acee106cf0f8d7a7a5311d9c511f31d0bb02bbec1a426b75fc546e3c27b662) |
+| 0.1 XLM sent to the closed tab, refunded automatically | [`ea4e124f…0a81541b`](https://stellar.expert/explorer/testnet/tx/ea4e124ffd265af960486414a10aa7a2182c0a875d72127076ed71a60a81541b) |
 | Pay-per-request: an agent's 0.05 XLM payment that unlocked a 200 | [`28474837…325848dc`](https://stellar.expert/explorer/testnet/tx/284748379b9e01f4ec030859a787ab30e770a1a5c3d8083de4fcfd2b325848dc) |
 
 Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
@@ -260,8 +301,16 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 | `GET` | `/api/invoices/:id` | key | one invoice |
 | `POST` | `/api/invoices/:id/settle` | key | pay out everything received and not yet settled → `{ amount, to, txHash }` |
 | `GET` | `/api/export/invoices.csv` | key | bookkeeping export: one row per invoice with amounts, fiat price and rate, payer, payment and payout transactions |
+| `POST` | `/api/deposit-addresses` | key | `{ customerRef, asset \| assetContractId, webhookUrl? }` → a permanent `W...` address for that customer |
+| `GET` | `/api/deposit-addresses?limit=` | key | addresses with total received, deposits, and what is not yet swept (sweep with `/api/invoices/:id/settle`) |
+| `POST` | `/api/payment-links` | key | `{ title, asset, amount \| (fiatAmount, fiatCurrency?), webhookUrl? }` → `{ url }` |
+| `GET` / `DELETE` | `/api/payment-links` , `/api/payment-links/:id` | key | list links with how often each was opened; switch one off |
+| `GET` | `/l/:id` | – | a payment link: creates the visitor's invoice and redirects to its checkout |
+| `POST` | `/api/tabs` | – | `{ refundAddress? }` → prepaid tab: `{ id, token (shown once), payTo }` |
+| `GET` | `/api/tabs/:id` | tab token | balance, spent, requests, deposits, refund |
+| `POST` | `/api/tabs/:id/close` | tab token | stop the tab and send the unspent balance back |
 | `GET` | `/api/refunds?limit=` | key | refunds on your invoices, plus refunds of deposits that matched no invoice |
-| `GET` | `/api/paywall/premium` | – | pay-per-request demo: 402 with a one-time address, 200 once paid (`X-Payment-Invoice`) |
+| `GET` | `/api/paywall/premium` | – | pay-per-request demo: 402 with a one-time address, 200 once paid (`X-Payment-Invoice`), or paid from a tab (`Authorization: Tab <token>`) |
 | `GET` | `/api/deliveries?limit=` | key | webhook attempts, payloads, signatures |
 | `GET` | `/api/events?limit=` | key | payments to your invoices, plus transfers nobody could be credited for and why |
 | `GET` | `/pay/:id` | – | hosted checkout page |
@@ -348,6 +397,8 @@ Verify against the **raw** bytes (see `verifySignature` in `src/webhook.ts`). Up
 - The fiat price is one feed with no second source and no spread; the merchant carries the price movement
   between payment and payout. A production service would quote from its own liquidity or settle in USDC.
 - The wallet button has not been used with a real wallet extension (see above).
+- Opening a payment link or a tab needs no key, so anyone can create rows; a public deployment needs rate
+  limiting in front of `/l/:id`, `/api/tabs` and the 402 endpoint. A tab balance is held off-chain (see above).
 - `/api/demo-webhook` is a convenience receiver so the dashboard shows a signed delivery out of the box.
 
 **Not built (by design or by time)**
@@ -380,7 +431,8 @@ npm run demo:e2e    # real testnet round trip
 
 `npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
 the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
-public checkout, QR, the 402 flow), the wallet-payment relay (what it accepts and the six shapes it
+public checkout, QR, the 402 flow, deposit addresses, payment links, the whole life of a prepaid tab), the
+wallet-payment relay (what it accepts and the six shapes it
 refuses), fiat-to-stroop conversion, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
@@ -401,7 +453,7 @@ src/server.ts    app assembly, static pages, start/stop
 src/http/context.ts   shared services, merchant auth, row → response mapping
 src/http/schemas.ts   request validation (zod)
 src/http/errors.ts    ApiError + the single error handler
-src/http/routes/      system, merchants, invoices, checkout, paywall
+src/http/routes/      system, merchants, invoices, checkout, paywall, accounts (deposit addresses, links, tabs)
 src/poller.ts    getEvents cursor loop + to_muxed_id matcher
 src/webhook.ts   HMAC-SHA256 dispatcher + delivery log
 src/settlement.ts  payouts from the treasury to merchants, split maths
@@ -419,6 +471,7 @@ scripts/setup.ts   .env bootstrap (friendbot payer, treasury address)
 scripts/demo.ts    end-to-end CLI demo
 scripts/fund-usdc.ts  give the demo payer testnet USDC
 scripts/agent-402.ts  a paying client for the 402 endpoint
+scripts/agent-tab.ts  the same client using a prepaid tab
 scripts/treasury.ts  deploy / balance / withdraw for the treasury contract
 contracts/treasury  minimal Soroban treasury + tests (build: stellar contract build)
 ```

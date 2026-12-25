@@ -5,6 +5,7 @@ import express from "express";
 import { type Config, loadConfig, log } from "./config";
 import { createContext } from "./http/context";
 import { ApiError, errorHandler } from "./http/errors";
+import { accountsRoutes } from "./http/routes/accounts";
 import { checkoutRoutes } from "./http/routes/checkout";
 import { invoicesRoutes } from "./http/routes/invoices";
 import { merchantsRoutes } from "./http/routes/merchants";
@@ -23,6 +24,7 @@ export const createApp = (config: Config) => {
   merchantsRoutes(app, ctx);
   invoicesRoutes(app, ctx);
   checkoutRoutes(app, ctx);
+  accountsRoutes(app, ctx);
   paywallRoutes(app, ctx);
 
   app.use("/api", (_req, _res) => {

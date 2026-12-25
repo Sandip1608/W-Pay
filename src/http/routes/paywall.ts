@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Request, Router } from "express";
-import type { InvoiceRow, MerchantRow } from "../../db";
+import type { InvoiceRow } from "../../db";
 import { encodeWAddress, fromStroops, toStroops } from "../../stellar";
 import { type AppContext, EXPLORER_TX, hashKey } from "../context";
 import { ApiError } from "../errors";
@@ -13,35 +13,10 @@ import { ApiError } from "../errors";
  * Every request is its own invoice, so payment and request are tied together by the address alone.
  */
 export const paywallRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, poller, payerPublicKey, assetCode, isExpired } = ctx;
+  const { config, db, poller, assetCode, isExpired, paywallMerchant } = ctx;
 
   const PAYWALL_RESOURCE = "premium";
   const PAYWALL_HEADER = "X-Payment-Invoice";
-  const paywallMerchant = (): MerchantRow => {
-    const saved = db.getState("paywall_merchant_id");
-    const existing = saved ? db.getMerchant(saved) : undefined;
-    if (existing) return existing;
-    const payout = config.PLATFORM_FEE_ADDRESS ?? payerPublicKey;
-    if (!payout)
-      throw new ApiError(
-        503,
-        "PAYWALL_NOT_CONFIGURED",
-        "the pay-per-request demo needs DEMO_PAYER_SECRET or PLATFORM_FEE_ADDRESS as its payout address",
-      );
-    const id = crypto.randomUUID();
-    // Nobody holds this key: the paywall merchant is operated by the server itself.
-    db.insertMerchant({
-      id,
-      name: "W-Pay pay-per-request demo",
-      api_key_hash: hashKey(crypto.randomBytes(32).toString("hex")),
-      payout_address: payout,
-    });
-    db.setState("paywall_merchant_id", id);
-    const row = db.getMerchant(id);
-    if (!row) throw new ApiError(500, "INTERNAL_ERROR", "paywall merchant could not be created");
-    return row;
-  };
-
   const paymentRequired = (req: Request, invoice: InvoiceRow, note: string): ApiError => {
     const origin = `${req.protocol}://${req.get("host") ?? "localhost"}`;
     return new ApiError(402, "PAYMENT_REQUIRED", note, {
@@ -54,6 +29,10 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
       network: config.STELLAR_NETWORK_PASSPHRASE,
       expiresAt: invoice.expires_at,
       checkoutUrl: `${origin}/pay/${invoice.id}`,
+      prepaid: {
+        open: { method: "POST", url: `${origin}/api/tabs` },
+        note: "making many requests? fund a tab once and skip the per-request payment",
+      },
       retry: { method: "GET", url: `${origin}/api/paywall/${PAYWALL_RESOURCE}`, header: PAYWALL_HEADER, value: invoice.id },
     });
   };
@@ -61,6 +40,48 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
   app.get(`/api/paywall/${PAYWALL_RESOURCE}`, (req, res) => {
     const merchant = paywallMerchant();
     const presented = req.header(PAYWALL_HEADER) ?? (typeof req.query.invoice === "string" ? req.query.invoice : undefined);
+
+    // Prepaid: a funded tab pays for the response with no transaction and no waiting.
+    const authz = req.header("authorization");
+    if (authz?.toLowerCase().startsWith("tab ")) {
+      const price = toStroops(config.PAYWALL_PRICE);
+      const charged = db.transaction(() => {
+        const tab = db.getTabByTokenHash(hashKey(authz.slice(4).trim()));
+        const invoice = tab ? db.getInvoice(tab.invoice_id) : undefined;
+        if (!tab || !invoice) throw new ApiError(401, "UNKNOWN_TAB", "this tab token is not valid");
+        if (tab.closed_at) throw new ApiError(409, "TAB_CLOSED", "this tab was closed; open a new one with POST /api/tabs");
+        const balance = BigInt(invoice.received_amount) - BigInt(tab.spent);
+        if (balance < price) {
+          throw new ApiError(402, "PAYMENT_REQUIRED", `tab balance is too low for this request: top it up by paying its address`, {
+            tabId: invoice.id,
+            balance: fromStroops(balance),
+            price: config.PAYWALL_PRICE,
+            asset: assetCode(invoice.asset_contract_id),
+            payTo: invoice.w_address,
+            network: config.STELLAR_NETWORK_PASSPHRASE,
+          });
+        }
+        db.spendTab(invoice.id, (BigInt(tab.spent) + price).toString());
+        return { invoice, balance: balance - price, requests: tab.requests + 1 };
+      });
+      res.json({
+        resource: PAYWALL_RESOURCE,
+        data: {
+          latestLedger: poller.status().latestLedger,
+          treasuryContractId: config.TREASURY_CONTRACT_ID,
+          note: "This response was paid from a prepaid tab: no transaction was needed for this request.",
+          servedAt: new Date().toISOString(),
+        },
+        paidWith: {
+          tabId: charged.invoice.id,
+          amount: config.PAYWALL_PRICE,
+          asset: assetCode(charged.invoice.asset_contract_id),
+          balanceLeft: fromStroops(charged.balance),
+          requestsServed: charged.requests,
+        },
+      });
+      return;
+    }
 
     if (presented) {
       const invoice = db.getInvoice(presented);

@@ -1,97 +1,37 @@
-import crypto from "node:crypto";
 import type { Router } from "express";
-import { log } from "../../config";
-import { fiatToStroops, RateError } from "../../rates";
 import { SettlementError } from "../../settlement";
-import { encodeWAddress, fromStroops } from "../../stellar";
+import { fromStroops } from "../../stellar";
 import { type AppContext, EXPLORER_TX } from "../context";
 import { ApiError, parse } from "../errors";
 import { createInvoiceSchema, limitSchema } from "../schemas";
 
 /** Merchant-scoped endpoints: every one resolves the merchant from its API key first. */
 export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
-  const { config, db, settler, rates, assets, assetCode, auth, ownInvoice, invoiceDto, invoiceDtos, toRefundDto } = ctx;
+  const { config, db, settler, assetCode, auth, ownInvoice, invoiceDto, invoiceDtos, toRefundDto, resolveAsset, createInvoice } = ctx;
 
   app.post("/api/invoices", async (req, res) => {
     const merchant = auth(req);
     const body = parse(createInvoiceSchema, req.body);
-    const byCode = body.asset ? assets.find((a) => a.code === body.asset?.toUpperCase())?.contractId : undefined;
-    if (body.asset && !byCode) {
-      throw new ApiError(
-        400,
-        "UNKNOWN_ASSET",
-        `unknown asset code "${body.asset}" (known: ${assets.map((a) => a.code).join(", ")}); or pass assetContractId`,
-      );
-    }
-    const assetContractId = body.assetContractId ?? byCode;
-    if (!assetContractId) throw new ApiError(400, "VALIDATION_ERROR", "pass `asset` (code) or `assetContractId`");
+    const assetContractId = resolveAsset(body.asset, body.assetContractId);
     const feeBps = config.PLATFORM_FEE_ADDRESS ? config.PLATFORM_FEE_BPS : 0;
     if ((body.splits ?? []).reduce((sum, sp) => sum + sp.bps, 0) + feeBps > 10_000) {
       throw new ApiError(400, "INVALID_SPLITS", `splits plus the ${feeBps} bps platform fee add up to more than 100%`);
     }
 
-    // Amount: given directly, or converted from a fiat price at the current rate and locked in.
     if ((body.expectedAmount === undefined) === (body.fiatAmount === undefined)) {
       throw new ApiError(400, "VALIDATION_ERROR", "pass exactly one of `expectedAmount` or `fiatAmount` (+ `fiatCurrency`)");
     }
-    let expected = body.expectedAmount;
-    let fiat: { amount: string; currency: string; rate: string } | undefined;
-    let expiresInMinutes = body.expiresInMinutes;
-    if (body.fiatAmount !== undefined) {
-      const currency = body.fiatCurrency ?? "USD";
-      const code = assets.find((a) => a.contractId === assetContractId)?.code;
-      if (!code) throw new ApiError(400, "FIAT_UNSUPPORTED_ASSET", "fiat pricing is only available for the listed assets");
-      try {
-        const rate = await rates.get(code, currency);
-        expected = fiatToStroops(body.fiatAmount, rate.price);
-        fiat = { amount: body.fiatAmount.trim(), currency, rate: rate.price };
-      } catch (err) {
-        if (err instanceof RateError) throw new ApiError(503, "RATE_UNAVAILABLE", err.message);
-        throw err;
-      }
-      // A converted amount is only fair for a while: without an explicit expiry, lock the rate briefly.
-      expiresInMinutes ??= config.FIAT_RATE_LOCK_MINUTES;
-    }
-    if (expected === undefined || expected <= 0n) throw new ApiError(400, "VALIDATION_ERROR", "amount must be greater than 0");
-
-    const id = crypto.randomUUID();
-    // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const muxedId = crypto.randomBytes(8).readBigUInt64BE();
-      if (muxedId === 0n) continue;
-      try {
-        db.insertInvoice({
-          id,
-          merchant_id: merchant.id,
-          order_ref: body.orderRef,
-          asset_contract_id: assetContractId,
-          expected_amount: expected.toString(),
-          muxed_id: muxedId.toString(),
-          w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
-          webhook_url: body.webhookUrl ?? null,
-          expires_at: expiresInMinutes ? new Date(Date.now() + expiresInMinutes * 60_000).toISOString() : null,
-          fiat_amount: fiat?.amount ?? null,
-          fiat_currency: fiat?.currency ?? null,
-          fiat_rate: fiat?.rate ?? null,
-          splits: body.splits?.length ? JSON.stringify(body.splits) : null,
-        });
-      } catch (err) {
-        if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") continue;
-        throw err;
-      }
-      const row = db.getInvoice(id);
-      if (!row) break;
-      log("info", "invoice created", {
-        invoiceId: id,
-        merchantId: merchant.id,
-        orderRef: row.order_ref,
-        muxedId: row.muxed_id,
-        wAddress: row.w_address,
-      });
-      res.status(201).json(invoiceDto(row));
-      return;
-    }
-    throw new ApiError(500, "MUXED_ID_ALLOCATION_FAILED", "could not allocate a unique muxed id");
+    const row = await createInvoice(merchant.id, {
+      orderRef: body.orderRef,
+      assetContractId,
+      expected: body.expectedAmount,
+      fiatAmount: body.fiatAmount,
+      fiatCurrency: body.fiatCurrency,
+      webhookUrl: body.webhookUrl,
+      expiresInMinutes: body.expiresInMinutes,
+      splits: body.splits,
+    });
+    res.status(201).json(invoiceDto(row));
   });
 
   app.get("/api/invoices", (req, res) => {

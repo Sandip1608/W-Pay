@@ -4,7 +4,7 @@ import http from "node:http";
 import { after, before, test } from "node:test";
 import { Address, Keypair, nativeToScVal, StrKey, type xdr } from "@stellar/stellar-sdk";
 import { loadConfig } from "../src/config";
-import { openDb } from "../src/db";
+import { type InvoiceKind, openDb } from "../src/db";
 import { computeStatus, createPoller, cursorLedger, refundFor } from "../src/poller";
 import { encodeWAddress } from "../src/stellar";
 import { createWebhookDispatcher, verifySignature } from "../src/webhook";
@@ -83,7 +83,18 @@ const transferEvent = (opts: { contract?: string; to?: string; value: xdr.ScVal 
   };
 };
 
-const ids = { paid: 11n, under: 22n, over: 33n, split: 44n, wrongAsset: 55n, late: 66n, ghost: 999n };
+const ids = {
+  paid: 11n,
+  under: 22n,
+  over: 33n,
+  split: 44n,
+  wrongAsset: 55n,
+  late: 66n,
+  ghost: 999n,
+  cust: 88n,
+  tab: 101n,
+  closedTab: 102n,
+};
 const events = [
   transferEvent({ value: muxedData(100n, ids.paid) }),
   transferEvent({ value: muxedData(40n, ids.under) }),
@@ -95,6 +106,11 @@ const events = [
   transferEvent({ value: nativeToScVal(100n, { type: "i128" }) }), // bare C..., no muxed id
   transferEvent({ to: randomContract(), value: muxedData(100n, ids.paid) }), // someone else's treasury
   transferEvent({ value: muxedData(100n, ids.late) }), // invoice expired before this ledger closed
+  transferEvent({ value: muxedData(30n, ids.cust) }), // a customer's deposit address: every deposit counts
+  transferEvent({ value: muxedData(70n, ids.cust) }),
+  transferEvent({ value: muxedData(500n, ids.tab) }), // prepaid tab top-ups
+  transferEvent({ value: muxedData(250n, ids.tab) }),
+  transferEvent({ value: muxedData(100n, ids.closedTab) }), // a closed tab takes no more money
 ];
 
 let getEventsCalls = 0;
@@ -135,9 +151,17 @@ before(async () => {
   const addr = rpcServer.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
 
-  const mk = (ref: string, id: bigint, expected: bigint, webhook = false, expiresAt: string | null = null): void => {
+  const mk = (
+    ref: string,
+    id: bigint,
+    expected: bigint,
+    webhook = false,
+    expiresAt: string | null = null,
+    kind: InvoiceKind = "invoice",
+  ): void => {
     db.insertInvoice({
       id: ref,
+      kind,
       order_ref: ref,
       asset_contract_id: ASSET,
       expected_amount: expected.toString(),
@@ -154,6 +178,12 @@ before(async () => {
   mk("wrongAsset", ids.wrongAsset, 100n);
   mk("untouched", 77n, 100n);
   mk("late", ids.late, 100n, false, "2020-01-01T00:00:00Z");
+  mk("cust", ids.cust, 0n, true, null, "deposit");
+  mk("tab", ids.tab, 0n, false, null, "tab");
+  mk("closedTab", ids.closedTab, 0n, false, null, "tab");
+  db.insertTab("tab", "hash-1", null);
+  db.insertTab("closedTab", "hash-2", null);
+  db.closeTab("closedTab");
 
   const config = loadConfig({
     STELLAR_RPC_URL: base,
@@ -205,7 +235,7 @@ test("several payments to one invoice accumulate", () => {
 });
 
 test("replayed events are deduplicated by event id", () => {
-  assert.equal(db.listEvents(100).length, 9); // 10 served, 1 not addressed to this treasury
+  assert.equal(db.listEvents(100).length, 14); // 15 served, 1 not addressed to this treasury
   assert.deepEqual(invoice("paid"), { status: "PAID", received: "100" });
 });
 
@@ -224,7 +254,14 @@ test("unknown ids and bare C... transfers are stored but not credited", () => {
 
 test("a payment that closes after the invoice expired is not credited", () => {
   assert.deepEqual(invoice("late"), { status: "PENDING", received: "0" });
-  assert.equal(db.listEvents(100).filter((e) => e.match === "EXPIRED").length, 1);
+  assert.deepEqual(
+    db
+      .listEvents(100)
+      .filter((e) => e.match === "EXPIRED")
+      .map((e) => e.to_muxed_id)
+      .sort(),
+    [ids.closedTab.toString(), ids.late.toString()],
+  );
 });
 
 test("refunds are queued once per deposit, with the right amount and recipient", () => {
@@ -235,25 +272,57 @@ test("refunds are queued once per deposit, with the right amount and recipient",
     invoice_id: string | null;
     asset_contract_id: string;
   }[];
-  assert.deepEqual(
-    rows.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}`),
-    ["EXPIRED:100:late", "OVERPAYMENT:50:over", "UNKNOWN_INVOICE:100:null"],
-  );
+  assert.deepEqual(rows.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}`).sort(), [
+    "EXPIRED:100:closedTab",
+    "EXPIRED:100:late",
+    "OVERPAYMENT:50:over",
+    "UNKNOWN_INVOICE:100:null",
+  ]);
   assert.ok(rows.every((r) => r.to_address === PAYER && r.asset_contract_id === ASSET));
-  assert.equal(refundsQueued.length, 3); // the replayed page queued nothing new
+  assert.equal(refundsQueued.length, 4); // the replayed page queued nothing new
 });
 
 test("cursor is persisted after the page is applied", () => {
   assert.equal(cursorLedger(db.getState("events_cursor") ?? ""), LEDGER);
 });
 
-test("status-change hook fires once per change, after commit", () => {
-  assert.deepEqual([...statusChanges].sort(), ["over:OVERPAID", "paid:PAID", "split:PAID", "split:UNDERPAID", "under:UNDERPAID"]);
+test("status-change hook fires once per change (and per deposit on a deposit address), after commit", () => {
+  assert.deepEqual([...statusChanges].sort(), [
+    "cust:PAID",
+    "cust:PAID",
+    "over:OVERPAID",
+    "paid:PAID",
+    "split:PAID",
+    "split:UNDERPAID",
+    "tab:PAID",
+    "under:UNDERPAID",
+  ]);
 });
 
 test("one signed webhook per status change, none on replay", () => {
   assert.ok(hooks.every((h) => h.valid));
   const seen = hooks.map((h) => `${h.body.invoice.orderRef}:${h.body.invoice.previousStatus}->${h.body.invoice.status}`).sort();
-  assert.deepEqual(seen, ["paid:PENDING->PAID", "split:PENDING->UNDERPAID", "split:UNDERPAID->PAID"]);
+  assert.deepEqual(seen, [
+    "cust:PAID->PAID",
+    "cust:PENDING->PAID",
+    "paid:PENDING->PAID",
+    "split:PENDING->UNDERPAID",
+    "split:UNDERPAID->PAID",
+  ]);
   assert.ok(db.listDeliveries(100).every((d) => d.status === "DELIVERED" && d.attempts === 1));
+});
+
+test("a deposit address credits every deposit in full and reports each one", () => {
+  assert.deepEqual(invoice("cust"), { status: "PAID", received: "100" });
+  const types = db
+    .listDeliveries(100)
+    .map((d) => JSON.parse(d.payload) as { type: string; invoice: { orderRef: string }; payment: { amount: string } })
+    .filter((b) => b.invoice.orderRef === "cust");
+  assert.deepEqual(types.map((b) => `${b.type}:${b.payment.amount}`).sort(), ["deposit.received:0.000003", "deposit.received:0.000007"]);
+});
+
+test("a tab accumulates top-ups, remembers who funded it, and refuses money once closed", () => {
+  assert.deepEqual(invoice("tab"), { status: "PAID", received: "750" });
+  assert.equal(db.getTab("tab")?.refund_address, PAYER);
+  assert.deepEqual(invoice("closedTab"), { status: "PENDING", received: "0" });
 });

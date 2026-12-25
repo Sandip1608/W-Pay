@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { Request } from "express";
-import type { Config } from "../config";
-import { type EventRow, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
+import { type Config, log } from "../config";
+import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
 import { createPoller } from "../poller";
-import { createRateProvider } from "../rates";
+import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
 import { createRefunder, overpaymentRefundStroops } from "../refund";
-import { createSettler, parseSplits, settledStroops } from "../settlement";
-import { fromStroops } from "../stellar";
+import { createSettler, parseSplits, type Split, settledStroops } from "../settlement";
+import { encodeWAddress, fromStroops } from "../stellar";
 import { createWebhookDispatcher } from "../webhook";
 import { ApiError } from "./errors";
 
@@ -28,7 +28,9 @@ export const createContext = (config: Config) => {
   const poller = createPoller(db, config, webhooks, {
     onRefundQueued: (refundId) => refunder.dispatch(refundId),
     onStatusChange: (invoiceId, status) => {
-      if (config.AUTO_SETTLE && settler.enabled && (status === "PAID" || status === "OVERPAID")) settler.settleInBackground(invoiceId);
+      // Tabs are settled when they are closed, not when they are funded.
+      const paid = status === "PAID" || status === "OVERPAID";
+      if (config.AUTO_SETTLE && settler.enabled && paid && db.getInvoice(invoiceId)?.kind !== "tab") settler.settleInBackground(invoiceId);
     },
   });
   const payerPublicKey = config.DEMO_PAYER_SECRET ? Keypair.fromSecret(config.DEMO_PAYER_SECRET).publicKey() : null;
@@ -58,6 +60,7 @@ export const createContext = (config: Config) => {
 
   const toInvoiceDto = (row: InvoiceRow, events: EventRow[], settlements: SettlementRow[], refunds: RefundRow[]) => ({
     id: row.id,
+    kind: row.kind,
     orderRef: row.order_ref,
     status: row.status,
     asset: assetCode(row.asset_contract_id),
@@ -140,8 +143,133 @@ export const createContext = (config: Config) => {
 
   const rates = createRateProvider(config);
 
+  /** Asset contract for a code ("XLM") or an explicit contract id. */
+  const resolveAsset = (code: string | undefined, contractId: string | undefined): string => {
+    const byCode = code ? assets.find((a) => a.code === code.toUpperCase())?.contractId : undefined;
+    if (code && !byCode) {
+      throw new ApiError(
+        400,
+        "UNKNOWN_ASSET",
+        `unknown asset code "${code}" (known: ${assets.map((a) => a.code).join(", ")}); or pass assetContractId`,
+      );
+    }
+    const resolved = contractId ?? byCode;
+    if (!resolved) throw new ApiError(400, "VALIDATION_ERROR", "pass `asset` (code) or `assetContractId`");
+    return resolved;
+  };
+
+  /**
+   * Allocates a W... address and stores the row behind it. An invoice takes an amount, given in
+   * the asset or converted from fiat at the current rate; deposit addresses and tabs take none.
+   */
+  const createInvoice = async (
+    merchantId: string,
+    p: {
+      kind?: InvoiceKind;
+      orderRef: string;
+      assetContractId: string;
+      expected?: bigint;
+      fiatAmount?: string;
+      fiatCurrency?: FiatCurrency;
+      webhookUrl?: string | null;
+      expiresInMinutes?: number;
+      splits?: Split[];
+    },
+  ): Promise<InvoiceRow> => {
+    const kind = p.kind ?? "invoice";
+    let expected = kind === "invoice" ? p.expected : 0n;
+    let fiat: { amount: string; currency: string; rate: string } | undefined;
+    let expiresInMinutes = p.expiresInMinutes;
+    if (kind === "invoice" && p.fiatAmount !== undefined) {
+      const currency = p.fiatCurrency ?? "USD";
+      const code = assets.find((a) => a.contractId === p.assetContractId)?.code;
+      if (!code) throw new ApiError(400, "FIAT_UNSUPPORTED_ASSET", "fiat pricing is only available for the listed assets");
+      try {
+        const rate = await rates.get(code, currency);
+        expected = fiatToStroops(p.fiatAmount, rate.price);
+        fiat = { amount: p.fiatAmount.trim(), currency, rate: rate.price };
+      } catch (err) {
+        if (err instanceof RateError) throw new ApiError(503, "RATE_UNAVAILABLE", err.message);
+        throw err;
+      }
+      // A converted amount is only fair for a while: without an explicit expiry, lock the rate briefly.
+      expiresInMinutes ??= config.FIAT_RATE_LOCK_MINUTES;
+    }
+    if (expected === undefined || (kind === "invoice" && expected <= 0n)) {
+      throw new ApiError(400, "VALIDATION_ERROR", "amount must be greater than 0");
+    }
+
+    const id = crypto.randomUUID();
+    // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const muxedId = crypto.randomBytes(8).readBigUInt64BE();
+      if (muxedId === 0n) continue;
+      try {
+        db.insertInvoice({
+          id,
+          kind,
+          merchant_id: merchantId,
+          order_ref: p.orderRef,
+          asset_contract_id: p.assetContractId,
+          expected_amount: expected.toString(),
+          muxed_id: muxedId.toString(),
+          w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
+          webhook_url: p.webhookUrl ?? null,
+          expires_at: expiresInMinutes ? new Date(Date.now() + expiresInMinutes * 60_000).toISOString() : null,
+          fiat_amount: fiat?.amount ?? null,
+          fiat_currency: fiat?.currency ?? null,
+          fiat_rate: fiat?.rate ?? null,
+          splits: p.splits?.length ? JSON.stringify(p.splits) : null,
+        });
+      } catch (err) {
+        if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") continue;
+        throw err;
+      }
+      const row = db.getInvoice(id);
+      if (!row) break;
+      log("info", `${kind} created`, {
+        invoiceId: id,
+        merchantId,
+        orderRef: row.order_ref,
+        muxedId: row.muxed_id,
+        wAddress: row.w_address,
+      });
+      return row;
+    }
+    throw new ApiError(500, "MUXED_ID_ALLOCATION_FAILED", "could not allocate a unique muxed id");
+  };
+
+  /** The merchant the server itself operates for pay-per-request (invoices and tabs). Nobody holds its key. */
+  const paywallMerchant = (): MerchantRow => {
+    const saved = db.getState("paywall_merchant_id");
+    const existing = saved ? db.getMerchant(saved) : undefined;
+    if (existing) return existing;
+    const payout = config.PLATFORM_FEE_ADDRESS ?? payerPublicKey;
+    if (!payout) {
+      throw new ApiError(
+        503,
+        "PAYWALL_NOT_CONFIGURED",
+        "the pay-per-request demo needs DEMO_PAYER_SECRET or PLATFORM_FEE_ADDRESS as its payout address",
+      );
+    }
+    const id = crypto.randomUUID();
+    db.insertMerchant({
+      id,
+      name: "W-Pay pay-per-request demo",
+      api_key_hash: hashKey(crypto.randomBytes(32).toString("hex")),
+      payout_address: payout,
+    });
+    db.setState("paywall_merchant_id", id);
+    const row = db.getMerchant(id);
+    if (!row) throw new ApiError(500, "INTERNAL_ERROR", "paywall merchant could not be created");
+    return row;
+  };
+
   return {
     rates,
+    resolveAsset,
+    createInvoice,
+    paywallMerchant,
     config,
     db,
     webhooks,

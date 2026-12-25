@@ -42,6 +42,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
     const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
     res.json({
       id: dto.id,
+      kind: dto.kind,
       merchantName: merchant?.name ?? null,
       orderRef: dto.orderRef,
       status: dto.status,
@@ -101,6 +102,8 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
 
     const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
     const stroops = body.amount ?? remaining;
+    if (stroops <= 0n && invoice.kind !== "invoice")
+      throw new ApiError(400, "AMOUNT_REQUIRED", "this address has no fixed amount: pass `amount`");
     if (stroops <= 0n) throw new ApiError(409, "ALREADY_PAID", "invoice is fully paid; pass an explicit amount to overpay");
 
     try {
@@ -132,6 +135,8 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
     if (isExpired(invoice)) throw new ApiError(409, "INVOICE_EXPIRED", "this invoice has expired; ask the merchant for a new one");
     const remaining = BigInt(invoice.expected_amount) - BigInt(invoice.received_amount);
     const stroops = body.amount ?? remaining;
+    if (stroops <= 0n && invoice.kind !== "invoice")
+      throw new ApiError(400, "AMOUNT_REQUIRED", "this address has no fixed amount: pass `amount`");
     if (stroops <= 0n) throw new ApiError(409, "ALREADY_PAID", "invoice is fully paid");
     try {
       const unsignedXdr = await buildSacTransferXdr({

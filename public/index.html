@@ -173,6 +173,32 @@
     <div class="msg" id="payMsg" role="status" style="margin-top:8px"></div>
   </section>
 
+  <div class="grid2" id="more" hidden style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+    <section>
+      <h2>Payment links</h2>
+      <p class="muted" style="font-size:13px;margin:0 0 10px">One link to share anywhere. Every visitor gets their own invoice and their own address.</p>
+      <form id="linkForm" class="row">
+        <input name="title" required maxlength="80" placeholder="What is it for?" aria-label="Link title" style="flex:2 1 140px">
+        <input name="amount" required inputmode="decimal" placeholder="Amount" aria-label="Amount" style="flex:1 1 70px">
+        <select name="unit" aria-label="Priced in"><option value="USD">USD</option><option value="EUR">EUR</option><option value="">XLM</option></select>
+        <button type="submit" class="ghost">Create link</button>
+      </form>
+      <div class="msg" id="linkMsg" role="status"></div>
+      <div id="links" style="margin-top:10px;display:grid;gap:8px"></div>
+    </section>
+    <section>
+      <h2>Customer deposit addresses</h2>
+      <p class="muted" style="font-size:13px;margin:0 0 10px">A permanent address per customer, for exchanges and wallets: any number of deposits, no memo, one sweep.</p>
+      <form id="depForm" class="row">
+        <input name="customerRef" required maxlength="120" placeholder="Customer id" aria-label="Customer id" style="flex:2 1 140px">
+        <select name="asset" aria-label="Asset"><option>USDC</option><option>XLM</option></select>
+        <button type="submit" class="ghost">Create address</button>
+      </form>
+      <div class="msg" id="depMsg" role="status"></div>
+      <div id="deps" style="margin-top:10px;display:grid;gap:8px"></div>
+    </section>
+  </div>
+
   <section>
     <h2>Webhook deliveries</h2>
     <div class="scroll">
@@ -349,6 +375,44 @@ const renderSync = (p) => {
 };
 
 let refreshing = false;
+const copyText = (text) => {
+  const b = el("button", { className: "icon", type: "button", textContent: "copy" });
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "copied"; } catch { window.prompt("Copy", text); }
+    setTimeout(() => { b.textContent = "copy"; }, 1200);
+  });
+  return b;
+};
+let linksKey = "";
+const renderLinks = (links) => {
+  const key = JSON.stringify(links);
+  if (key === linksKey) return;
+  linksKey = key;
+  $("links").replaceChildren(...(links.length ? links.filter((l) => l.active).map((l) => el("div", { className: "row", style: "justify-content:space-between" },
+    el("div", {}, el("b", { textContent: l.title }), el("span", { className: "muted", textContent: ` · ${l.fiat ? `${l.fiat.amount} ${l.fiat.currency}` : `${l.amount} ${l.asset}`} · opened ${l.uses}×` }),
+      el("div", {}, el("a", { className: "mono", href: l.url, target: "_blank", rel: "noopener", textContent: l.url.replace(/^https?:\/\//, "") }))),
+    copyText(l.url))) : [el("div", { className: "muted", textContent: "No links yet." })]));
+};
+let depsKey = "";
+const renderDeps = (deps) => {
+  const key = JSON.stringify(deps);
+  if (key === depsKey) return;
+  depsKey = key;
+  $("deps").replaceChildren(...(deps.length ? deps.map((d) => {
+    const sweep = el("button", { className: "icon", type: "button", textContent: `sweep ${d.unsettledAmount}`, disabled: Number(d.unsettledAmount) <= 0 });
+    sweep.addEventListener("click", async () => {
+      sweep.disabled = true;
+      try { const r = await post(`/api/invoices/${d.id}/settle`, {}); setMsg($("depMsg"), `Swept ${r.amount} ${d.asset} to your payout address`, "ok"); }
+      catch (err) { setMsg($("depMsg"), err.message, "err"); }
+      refresh();
+    });
+    return el("div", { className: "row", style: "justify-content:space-between" },
+      el("div", {}, el("b", { textContent: d.customerRef }), el("span", { className: "muted", textContent: ` · ${d.receivedAmount} ${d.asset} in ${d.depositCount} deposit${d.depositCount === 1 ? "" : "s"}` }),
+        el("div", {}, el("a", { className: "mono", href: d.checkoutPath, target: "_blank", rel: "noopener", textContent: `${d.wAddress.slice(0, 10)}…${d.wAddress.slice(-8)}` }))),
+      el("div", { className: "row" }, copyText(d.wAddress), sweep));
+  }) : [el("div", { className: "muted", textContent: "No deposit addresses yet." })]));
+};
+
 const refresh = async () => {
   if (refreshing) return;
   refreshing = true;
@@ -369,7 +433,10 @@ const refresh = async () => {
     }
     $("merchantName").textContent = merchant.name;
     $("merchantPayout").textContent = merchant.payoutAddress;
-    const [inv, del] = await Promise.all([api("/api/invoices"), api("/api/deliveries?limit=15")]);
+    const [inv, del, links, deps] = await Promise.all([api("/api/invoices"), api("/api/deliveries?limit=15"), api("/api/payment-links"), api("/api/deposit-addresses")]);
+    $("more").hidden = false;
+    renderLinks(links.paymentLinks);
+    renderDeps(deps.depositAddresses);
     if (firstLoad || !$("form").asset.options.length) {
       const f = $("form");
       f.asset.replaceChildren(...c.assets.map((a) => el("option", { value: a.code, textContent: `${a.code} — ${a.contractId.slice(0, 6)}…${a.contractId.slice(-6)}` })));
@@ -433,6 +500,27 @@ $("signupForm").addEventListener("submit", async (e) => {
   } catch (err) {
     setMsg($("signupMsg"), err.message, "err");
   }
+});
+$("linkForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  const unit = f.unit.value;
+  try {
+    const l = await post("/api/payment-links", { title: f.title.value, asset: "XLM", ...(unit ? { fiatAmount: f.amount.value, fiatCurrency: unit } : { amount: f.amount.value }) });
+    setMsg($("linkMsg"), `Link created: ${l.url}`, "ok");
+    f.reset();
+  } catch (err) { setMsg($("linkMsg"), err.message, "err"); }
+  refresh();
+});
+$("depForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  try {
+    await post("/api/deposit-addresses", { customerRef: f.customerRef.value, asset: f.asset.value, webhookUrl: `${location.origin}/api/demo-webhook` });
+    setMsg($("depMsg"), "Address created", "ok");
+    f.customerRef.value = "";
+  } catch (err) { setMsg($("depMsg"), err.message, "err"); }
+  refresh();
 });
 $("csvBtn").addEventListener("click", async () => {
   const res = await fetch("/api/export/invoices.csv", { headers: { authorization: `Bearer ${apiKey}` } });
