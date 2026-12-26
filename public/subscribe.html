@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subscription — W-Pay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7;
+    --ok: #0f7a4d; --ok-bg: #dff3e8; --warn: #8a5a00; --warn-bg: #fbecc8; --idle: #55585f; --idle-bg: #e9e8e3; --bad: #a32222;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37;
+      --accent: #8f86ff; --accent-ink: #111216; --field: #14151a;
+      --ok: #6fdca8; --ok-bg: #143526; --warn: #f0c060; --warn-bg: #3a2c0c; --idle: #b3b5bd; --idle-bg: #2a2c34; --bad: #ff9a94;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 32px 16px 56px; display: grid; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; display: grid; gap: 14px; }
+  .brand { font-size: 13px; color: var(--muted); text-align: center; }
+  .brand b { color: var(--accent); }
+  .muted { font-size: 13px; color: var(--muted); }
+  .price { font-size: 28px; font-weight: 650; }
+  .price small { font-size: 15px; font-weight: 400; color: var(--muted); }
+  .pill { justify-self: start; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+  .ACTIVE { background: var(--ok-bg); color: var(--ok); }
+  .LAPSED { background: var(--warn-bg); color: var(--warn); }
+  .PENDING { background: var(--idle-bg); color: var(--idle); }
+  .addr { font: 12.5px/1.45 var(--mono); background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 10px; word-break: break-all; }
+  .qr { justify-self: center; width: 180px; height: 180px; background: #fff; border-radius: 8px; padding: 8px; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; text-align: right; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 11px 14px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+  #msg { min-height: 20px; font-size: 13px; color: var(--muted); }
+  #msg.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><b>W</b>-Pay · Stellar testnet</div>
+  <div class="card" id="card"><div class="muted">Loading subscription…</div></div>
+</main>
+<script>
+const id = location.pathname.split("/").filter(Boolean).pop();
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+};
+const period = (days) => (days >= 1 ? `${+days.toFixed(2)} day${days === 1 ? "" : "s"}` : `${Math.round(days * 1440)} min`);
+const when = (iso) => new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const LABEL = { ACTIVE: "Active", LAPSED: "Lapsed", PENDING: "Not started" };
+let demoPayer = false;
+let busy = false;
+let message = { text: "", bad: false };
+
+const say = (text, bad = false) => {
+  message = { text, bad };
+  const m = document.getElementById("msg");
+  if (m) { m.textContent = text; m.className = bad ? "bad" : ""; }
+};
+
+const payTest = async (sub) => {
+  busy = true;
+  say("Sending the payment from the test wallet…");
+  try {
+    const res = await fetch(`/api/invoices/${encodeURIComponent(id)}/pay-test`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ amount: sub.dueForNextPeriod }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.message || `failed with ${res.status}`);
+    say("Sent. Waiting for the network to confirm it (5–10 s)…");
+  } catch (err) {
+    say(err.message, true);
+  } finally {
+    busy = false;
+  }
+};
+
+const render = (sub) => {
+  const card = document.getElementById("card");
+  const copy = el("button", { className: "ghost", textContent: "Copy address", onclick: async () => {
+    await navigator.clipboard.writeText(sub.payTo);
+    say("Address copied.");
+  } });
+  const pay = demoPayer
+    ? el("button", { textContent: `Pay ${sub.dueForNextPeriod} ${sub.asset} (test wallet)`, disabled: busy, onclick: () => payTest(sub) })
+    : null;
+  card.replaceChildren(
+    el("div", { className: "muted", textContent: sub.merchantName ? `Subscription to ${sub.merchantName}` : "Subscription" }),
+    el("div", { className: "price" }, `${sub.price} ${sub.asset} `, el("small", { textContent: `every ${period(sub.periodDays)}` })),
+    el("span", { className: `pill ${sub.status}`, textContent: LABEL[sub.status] || sub.status }),
+    el("dl", {},
+      el("dt", { textContent: sub.active ? "Paid until" : sub.paidThrough ? "Ended" : "Paid until" }),
+      el("dd", { textContent: sub.paidThrough ? when(sub.paidThrough) : "—" }),
+      el("dt", { textContent: "Periods paid" }), el("dd", { textContent: String(sub.periodsPaid) }),
+      el("dt", { textContent: "Credit towards next" }), el("dd", { textContent: `${sub.credit} ${sub.asset}` }),
+    ),
+    el("div", { className: "muted", textContent: `Send ${sub.dueForNextPeriod} ${sub.asset} to this address to ${sub.active ? "add another period" : "start a period"}. It is yours alone and never changes, so you can save it in your wallet. Nothing is ever taken from you: stop paying and the subscription simply ends.` }),
+    el("img", { className: "qr", alt: "QR code of the payment address", src: `/api/public/invoices/${encodeURIComponent(id)}/qr.svg` }),
+    el("div", { className: "addr", textContent: sub.payTo }),
+    copy,
+    pay,
+    el("div", { id: "msg", role: "status", className: message.bad ? "bad" : "", textContent: message.text }),
+  );
+};
+
+let last = "";
+const load = async () => {
+  try {
+    const res = await fetch(`/api/public/subscriptions/${encodeURIComponent(id)}`);
+    if (!res.ok) {
+      document.getElementById("card").replaceChildren(el("div", { className: "muted", textContent: "This subscription does not exist." }));
+      return;
+    }
+    const sub = await res.json();
+    const key = JSON.stringify([sub.status, sub.paidThrough, sub.credit, sub.periodsPaid, busy]);
+    if (key !== last) {
+      if (last && !busy && JSON.parse(last)[3] < sub.periodsPaid) say("Payment received. Thank you.");
+      last = key;
+      render(sub);
+    }
+  } catch { /* offline for a moment: keep what is shown and try again */ }
+};
+
+fetch("/api/config").then((r) => r.json()).then((c) => { demoPayer = Boolean(c.demoPayer); }).catch(() => {}).finally(() => {
+  load();
+  setInterval(load, 3000);
+});
+</script>
+</body>
+</html>

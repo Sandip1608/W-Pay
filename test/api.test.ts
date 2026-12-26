@@ -359,6 +359,46 @@ test("wallet payment endpoints validate the payer and refuse foreign transaction
   assert.ok(script.text.includes("freighterApi"));
 });
 
+test("subscriptions: a permanent address with a price per period, kept apart from deposit addresses", async () => {
+  const m = await signup("SaaS");
+  const other = await signup("Other SaaS");
+  const created = await call("POST", "/api/subscriptions", { customerRef: "user-7", asset: "USDC", price: "5", periodDays: 30 }, m.apiKey);
+  assert.equal(created.status, 201);
+  const sub = created.json;
+  assert.deepEqual(
+    [sub.status, sub.active, sub.paidThrough, sub.price, sub.periodDays, sub.dueForNextPeriod, sub.customerRef],
+    ["PENDING", false, null, "5", 30, "5", "user-7"],
+  );
+  assert.equal(sub.managePath, `/subscribe/${sub.id}`);
+  assert.equal((await call("GET", `/api/decode/${sub.payTo}`)).json.isTreasury, true);
+
+  // Listed under subscriptions, not under plain deposit addresses.
+  assert.equal((await call("GET", "/api/subscriptions", undefined, m.apiKey)).json.subscriptions.length, 1);
+  assert.equal((await call("GET", "/api/deposit-addresses", undefined, m.apiKey)).json.depositAddresses.length, 0);
+
+  // Only its merchant can read the merchant view; the subscriber's view leaves out the merchant's reference.
+  assert.equal((await call("GET", `/api/subscriptions/${sub.id}`, undefined, m.apiKey)).status, 200);
+  assert.equal((await call("GET", `/api/subscriptions/${sub.id}`, undefined, other.apiKey)).status, 404);
+  assert.equal((await call("GET", `/api/subscriptions/${sub.id}`)).status, 401);
+  const pub = await call("GET", `/api/public/subscriptions/${sub.id}`);
+  assert.equal(pub.status, 200);
+  assert.equal(pub.json.payTo, sub.payTo);
+  assert.equal(pub.json.customerRef, undefined);
+  assert.equal(pub.json.payments, undefined);
+  assert.equal((await call("GET", "/api/public/subscriptions/nope")).status, 404);
+  // A plain invoice is not a subscription.
+  const inv = (await call("POST", "/api/invoices", { orderRef: "x", asset: "XLM", expectedAmount: "1" }, m.apiKey)).json;
+  assert.equal((await call("GET", `/api/public/subscriptions/${inv.id}`)).status, 404);
+
+  for (const bad of [{ price: "0" }, { price: "5", periodDays: 0 }, { price: "5", asset: "DOGE" }, {}]) {
+    const r = await call("POST", "/api/subscriptions", { customerRef: "u", asset: "USDC", ...bad }, m.apiKey);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+  const page = await call("GET", `/subscribe/${sub.id}`);
+  assert.equal(page.status, 200);
+  assert.match(page.type, /text\/html/);
+});
+
 test("deposit addresses: permanent per customer, listed apart from invoices, owned by one merchant", async () => {
   const m = await signup("Exchange");
   const other = await signup("Rival");

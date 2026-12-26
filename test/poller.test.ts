@@ -94,6 +94,7 @@ const ids = {
   cust: 88n,
   tab: 101n,
   closedTab: 102n,
+  sub: 303n,
 };
 const events = [
   transferEvent({ value: muxedData(100n, ids.paid) }),
@@ -111,6 +112,9 @@ const events = [
   transferEvent({ value: muxedData(500n, ids.tab) }), // prepaid tab top-ups
   transferEvent({ value: muxedData(250n, ids.tab) }),
   transferEvent({ value: muxedData(100n, ids.closedTab) }), // a closed tab takes no more money
+  transferEvent({ value: muxedData(30n, ids.sub) }), // a subscription at 50 per period: part payment,
+  transferEvent({ value: muxedData(20n, ids.sub) }), // the rest of the first period,
+  transferEvent({ value: muxedData(120n, ids.sub) }), // then two more periods and 20 towards the next
 ];
 
 let getEventsCalls = 0;
@@ -181,6 +185,8 @@ before(async () => {
   mk("cust", ids.cust, 0n, true, null, "deposit");
   mk("tab", ids.tab, 0n, false, null, "tab");
   mk("closedTab", ids.closedTab, 0n, false, null, "tab");
+  mk("sub", ids.sub, 0n, true, null, "deposit");
+  db.insertSubscription("sub", "50", 30 * 86_400);
   db.insertTab("tab", "hash-1", null);
   db.insertTab("closedTab", "hash-2", null);
   db.closeTab("closedTab");
@@ -235,7 +241,7 @@ test("several payments to one invoice accumulate", () => {
 });
 
 test("replayed events are deduplicated by event id", () => {
-  assert.equal(db.listEvents(100).length, 14); // 15 served, 1 not addressed to this treasury
+  assert.equal(db.listEvents(100).length, 17); // 18 served, 1 not addressed to this treasury
   assert.deepEqual(invoice("paid"), { status: "PAID", received: "100" });
 });
 
@@ -294,6 +300,9 @@ test("status-change hook fires once per change (and per deposit on a deposit add
     "paid:PAID",
     "split:PAID",
     "split:UNDERPAID",
+    "sub:PAID",
+    "sub:PAID",
+    "sub:PAID",
     "tab:PAID",
     "under:UNDERPAID",
   ]);
@@ -308,6 +317,9 @@ test("one signed webhook per status change, none on replay", () => {
     "paid:PENDING->PAID",
     "split:PENDING->UNDERPAID",
     "split:UNDERPAID->PAID",
+    "sub:PAID->PAID",
+    "sub:PAID->PAID",
+    "sub:PENDING->PAID",
   ]);
   assert.ok(db.listDeliveries(100).every((d) => d.status === "DELIVERED" && d.attempts === 1));
 });
@@ -319,6 +331,27 @@ test("a deposit address credits every deposit in full and reports each one", () 
     .map((d) => JSON.parse(d.payload) as { type: string; invoice: { orderRef: string }; payment: { amount: string } })
     .filter((b) => b.invoice.orderRef === "cust");
   assert.deepEqual(types.map((b) => `${b.type}:${b.payment.amount}`).sort(), ["deposit.received:0.000003", "deposit.received:0.000007"]);
+});
+
+test("a subscription's deposits report where it stands after each payment", () => {
+  assert.deepEqual(invoice("sub"), { status: "PAID", received: "170" });
+  const bodies = db
+    .listDeliveries(100)
+    .map(
+      (d) =>
+        JSON.parse(d.payload) as {
+          type: string;
+          invoice: { orderRef: string };
+          payment: { amount: string };
+          subscription?: { periodsPaid: number; credit: string; dueForNextPeriod: string; paidThrough: string | null };
+        },
+    )
+    .filter((b) => b.invoice.orderRef === "sub");
+  assert.ok(bodies.every((b) => b.type === "subscription.paid"));
+  const seen = bodies.map((b) => `${b.payment.amount}:${b.subscription?.periodsPaid}:${b.subscription?.credit}`).sort();
+  assert.deepEqual(seen, ["0.000002:1:0", "0.000003:0:0.000003", "0.000012:3:0.000002"]);
+  assert.equal(bodies.find((b) => b.subscription?.periodsPaid === 0)?.subscription?.paidThrough, null);
+  assert.equal(bodies.find((b) => b.subscription?.periodsPaid === 3)?.subscription?.dueForNextPeriod, "0.000003");
 });
 
 test("a tab accumulates top-ups, remembers who funded it, and refuses money once closed", () => {

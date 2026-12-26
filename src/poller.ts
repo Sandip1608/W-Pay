@@ -2,6 +2,7 @@ import { Address, nativeToScVal, rpc, scValToNative } from "@stellar/stellar-sdk
 import { type Config, log } from "./config";
 import type { Db, EventMatch, InvoiceRow, InvoiceStatus, RefundReason } from "./db";
 import { fromStroops, isValidPayoutAddress, toStroops, UINT64_MAX } from "./stellar";
+import { subscriptionState } from "./subscription";
 import type { WebhookDispatcher } from "./webhook";
 
 const CURSOR_KEY = "events_cursor";
@@ -217,10 +218,32 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       // A deposit address reports every deposit; an invoice reports changes of status.
       const notify = invoice.kind === "deposit" || next !== invoice.status;
       if (notify) result.statusChange = { invoiceId: invoice.id, status: next };
+      // A subscription's deposit also says where the subscription stands after it.
+      const plan = invoice.kind === "deposit" ? db.getSubscription(invoice.id) : undefined;
+      const subscription = plan
+        ? subscriptionState(
+            db.eventsForInvoices([invoice.id]).map((e) => ({ at: e.ledger_closed_at, amount: BigInt(e.amount) })),
+            BigInt(plan.price),
+            plan.period_seconds,
+            new Date(),
+          )
+        : undefined;
       if (notify && invoice.webhook_url) {
         result.deliveryIds.push(
           webhooks.enqueue(invoice.id, invoice.webhook_url, {
-            type: invoice.kind === "deposit" ? "deposit.received" : "invoice.status_changed",
+            type: subscription ? "subscription.paid" : invoice.kind === "deposit" ? "deposit.received" : "invoice.status_changed",
+            ...(subscription
+              ? {
+                  subscription: {
+                    status: subscription.status,
+                    active: subscription.active,
+                    paidThrough: subscription.paidThrough,
+                    periodsPaid: subscription.periodsPaid,
+                    credit: fromStroops(subscription.credit),
+                    dueForNextPeriod: fromStroops(subscription.dueForNextPeriod),
+                  },
+                }
+              : {}),
             createdAt: new Date().toISOString(),
             invoice: {
               id: invoice.id,

@@ -10,6 +10,7 @@ import { checkoutRoutes } from "./http/routes/checkout";
 import { invoicesRoutes } from "./http/routes/invoices";
 import { merchantsRoutes } from "./http/routes/merchants";
 import { paywallRoutes } from "./http/routes/paywall";
+import { subscriptionsRoutes } from "./http/routes/subscriptions";
 import { systemRoutes } from "./http/routes/system";
 import { securityHeaders } from "./http/security";
 
@@ -28,6 +29,7 @@ export const createApp = (config: Config) => {
   invoicesRoutes(app, ctx);
   checkoutRoutes(app, ctx);
   accountsRoutes(app, ctx);
+  subscriptionsRoutes(app, ctx);
   paywallRoutes(app, ctx);
 
   app.use("/api", (_req, _res) => {
@@ -37,6 +39,10 @@ export const createApp = (config: Config) => {
   // Hosted checkout page: one shareable link per invoice.
   app.get("/pay/:id", (_req, res) => {
     res.sendFile(path.join(publicDir, "pay.html"));
+  });
+  // The subscriber's page: where to pay and how long the subscription is paid for.
+  app.get("/subscribe/:id", (_req, res) => {
+    res.sendFile(path.join(publicDir, "subscribe.html"));
   });
   // The wallet connector is served from our own origin, not a third-party CDN.
   app.get("/vendor/freighter-api.js", (_req, res) => {

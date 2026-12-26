@@ -101,6 +101,16 @@ export const createDepositAddressSchema = z.object({
   webhookUrl: createInvoiceSchema.shape.webhookUrl,
 });
 
+export const createSubscriptionSchema = z.object({
+  customerRef: z.string().trim().min(1).max(120),
+  ...assetFields,
+  // Price of one period, in the asset.
+  price: amountSchema,
+  // Length of a period. Fractions are allowed (0.0007 is about a minute) so a demo can watch one lapse.
+  periodDays: z.coerce.number().min(0.0005).max(3660).default(30),
+  webhookUrl: createInvoiceSchema.shape.webhookUrl,
+});
+
 export const createLinkSchema = z.object({
   title: z.string().trim().min(1).max(80),
   ...assetFields,

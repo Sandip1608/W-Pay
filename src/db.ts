@@ -124,6 +124,13 @@ export interface InvoiceRow {
   updated_at: string;
 }
 
+export interface SubscriptionRow {
+  invoice_id: string;
+  /** Price of one period in stroops. */
+  price: string;
+  period_seconds: number;
+}
+
 export interface EventRow {
   id: string;
   invoice_id: string | null;
@@ -298,6 +305,14 @@ CREATE TABLE IF NOT EXISTS payment_links (
   created_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_links_merchant ON payment_links (merchant_id, created_at DESC);
+
+-- A subscription is a deposit address with a price per period. Whether it is active is worked out
+-- from the deposits, never stored.
+CREATE TABLE IF NOT EXISTS subscriptions (
+  invoice_id     TEXT PRIMARY KEY REFERENCES invoices (id),
+  price          TEXT NOT NULL,
+  period_seconds INTEGER NOT NULL
+);
 `;
 
 const now = (): string => new Date().toISOString();
@@ -350,7 +365,9 @@ export const openDb = (dbPath: string) => {
       "SELECT * FROM invoices WHERE merchant_id = ? AND kind = 'invoice' ORDER BY created_at DESC, rowid DESC LIMIT ?",
     ),
     listByKind: sql.prepare<[string, InvoiceKind, number], InvoiceRow>(
-      "SELECT * FROM invoices WHERE merchant_id = ? AND kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+      // Subscriptions are deposit addresses too, but they are listed on their own.
+      `SELECT * FROM invoices WHERE merchant_id = ? AND kind = ? AND id NOT IN (SELECT invoice_id FROM subscriptions)
+       ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     ),
     insertTab: sql.prepare("INSERT INTO tabs (invoice_id, token_hash, refund_address) VALUES (?, ?, ?)"),
     tabById: sql.prepare<[string], TabRow>("SELECT * FROM tabs WHERE invoice_id = ?"),
@@ -413,6 +430,12 @@ export const openDb = (dbPath: string) => {
       "SELECT s.* FROM settlements s, json_each(?) j WHERE s.invoice_id = j.value ORDER BY s.id",
     ),
     updateInvoice: sql.prepare("UPDATE invoices SET received_amount = ?, status = ?, updated_at = ? WHERE id = ?"),
+    insertSubscription: sql.prepare("INSERT INTO subscriptions (invoice_id, price, period_seconds) VALUES (?, ?, ?)"),
+    subscriptionById: sql.prepare<[string], SubscriptionRow>("SELECT * FROM subscriptions WHERE invoice_id = ?"),
+    listSubscriptions: sql.prepare<[string, number], InvoiceRow>(
+      `SELECT i.* FROM invoices i JOIN subscriptions s ON s.invoice_id = i.id
+       WHERE i.merchant_id = ? ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?`,
+    ),
     insertEvent: sql.prepare(
       `INSERT OR IGNORE INTO events (id, invoice_id, match, tx_hash, ledger, ledger_closed_at, asset_contract_id, from_address, amount, to_muxed_id, created_at)
        VALUES (@id, @invoice_id, @match, @tx_hash, @ledger, @ledger_closed_at, @asset_contract_id, @from_address, @amount, @to_muxed_id, @created_at)`,
@@ -509,6 +532,10 @@ export const openDb = (dbPath: string) => {
     updateInvoice: (id: string, received: string, status: InvoiceStatus) => stmts.updateInvoice.run(received, status, now(), id),
 
     /** Returns false when the event id was already stored (duplicate). */
+    insertSubscription: (invoiceId: string, price: string, periodSeconds: number) =>
+      stmts.insertSubscription.run(invoiceId, price, periodSeconds),
+    getSubscription: (invoiceId: string) => stmts.subscriptionById.get(invoiceId),
+    listSubscriptions: (merchantId: string, limit: number) => stmts.listSubscriptions.all(merchantId, limit),
     insertEvent: (e: Omit<EventRow, "created_at">): boolean => stmts.insertEvent.run({ ...e, created_at: now() }).changes === 1,
     eventsForInvoices: (ids: string[]) => stmts.eventsForInvoices.all(JSON.stringify(ids)),
     listEvents: (limit: number) => stmts.listEvents.all(limit),
