@@ -60,9 +60,31 @@ export interface Refund {
 
 /** Body of a webhook delivery. */
 export interface WebhookEvent {
-  type: "invoice.status_changed" | "deposit.received" | "invoice.settled" | "invoice.refunded";
+  type: "invoice.status_changed" | "deposit.received" | "subscription.paid" | "invoice.settled" | "invoice.refunded";
   createdAt: string;
   invoice: { id: string; orderRef: string; status: InvoiceStatus; [field: string]: unknown };
+  /** Present on "subscription.paid": where the subscription stands after this payment. */
+  subscription?: Pick<Subscription, "status" | "active" | "paidThrough" | "periodsPaid" | "credit" | "dueForNextPeriod">;
+  [field: string]: unknown;
+}
+
+export interface Subscription {
+  id: string;
+  /** The subscriber's permanent address: each payment of `price` to it buys one more period. */
+  payTo: string;
+  asset: string;
+  price: string;
+  periodDays: number;
+  status: "PENDING" | "ACTIVE" | "LAPSED";
+  active: boolean;
+  /** End of the last paid period, or null before the first payment. */
+  paidThrough: string | null;
+  periodsPaid: number;
+  /** Paid towards the next period but not yet enough for it. */
+  credit: string;
+  dueForNextPeriod: string;
+  /** Path of the subscriber's page on the W-Pay server. */
+  managePath: string;
   [field: string]: unknown;
 }
 
@@ -168,6 +190,29 @@ export class WPay {
   /** A permanent address for one customer: every payment to it is credited to that customer. */
   createDepositAddress(input: { customerRef: string; asset?: string; webhookUrl?: string }): Promise<Invoice> {
     return this.call("POST", "/api/deposit-addresses", input);
+  }
+
+  /**
+   * A subscription the subscriber pays into: no allowance, nothing pulled. Send them to
+   * `manageUrl(subscription)`; check `active` (or wait for "subscription.paid") before serving them.
+   */
+  createSubscription(input: {
+    customerRef: string;
+    asset?: string;
+    price: string;
+    periodDays?: number;
+    webhookUrl?: string;
+  }): Promise<Subscription> {
+    return this.call("POST", "/api/subscriptions", input);
+  }
+
+  getSubscription(id: string): Promise<Subscription> {
+    return this.call("GET", `/api/subscriptions/${encodeURIComponent(id)}`);
+  }
+
+  /** Full URL of the subscriber's page. */
+  manageUrl(subscription: Pick<Subscription, "managePath">): string {
+    return `${this.base}${subscription.managePath}`;
   }
 
   /** Opens a prepaid tab: fund `payTo` once, then pay per request from it with `tabFetch`. */
