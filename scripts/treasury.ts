@@ -6,6 +6,7 @@
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
  *   tsx scripts/treasury.ts heartbeat           record that the operator is alive
  *   tsx scripts/treasury.ts reclaim-after <s>   seconds of operator silence after which payers may reclaim (admin)
+ *   tsx scripts/treasury.ts watchtower <G...>   appoint the key that notes deposits the operator has not recorded (admin)
  *   tsx scripts/treasury.ts safety              when the operator was last seen and when payers could reclaim
  *   tsx scripts/treasury.ts withdraw <amount> [to]   move money NOT credited to any invoice (default: to the demo payer)
  *
@@ -25,6 +26,7 @@ import {
   nativeToScVal,
   Operation,
   rpc,
+  StrKey,
   scValToNative,
   TransactionBuilder,
   xdr,
@@ -137,7 +139,15 @@ if (cmd === "deploy") {
   console.log(`▸ payers may reclaim after ${seconds} s of operator silence`);
   await submit(new Contract(treasury).call("set_reclaim_after", nativeToScVal(BigInt(seconds), { type: "u64" })));
   console.log(`✓ reclaim_after = ${String(await view("reclaim_after"))} s`);
+} else if (cmd === "watchtower") {
+  const address = rest[0];
+  if (!address || !StrKey.isValidEd25519PublicKey(address))
+    throw new Error("usage: treasury.ts watchtower <G... address of the watchtower's key>");
+  console.log(`▸ appoint watchtower ${address}`);
+  await submit(new Contract(treasury).call("set_watchtower", new Address(address).toScVal()));
+  console.log(`✓ watchtower = ${String(await view("watchtower"))}`);
 } else if (cmd === "safety") {
+  console.log(`watchtower: ${String((await view("watchtower")) ?? "none appointed")}`);
   const lastSeen = Number(await view("last_seen"));
   const after = Number(await view("reclaim_after"));
   console.log(`operator last seen: ${lastSeen ? new Date(lastSeen * 1000).toISOString() : "never recorded"}`);
@@ -165,7 +175,7 @@ if (cmd === "deploy") {
   if (before - after !== amount) throw new Error("balance delta does not equal the withdrawn amount");
 } else {
   console.error(
-    "usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | safety",
+    "usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | watchtower <G...> | safety",
   );
   process.exit(1);
 }

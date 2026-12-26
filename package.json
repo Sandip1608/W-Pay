@@ -19,6 +19,8 @@
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
     "treasury:address": "tsx scripts/treasury-address.ts",
     "reclaim": "tsx scripts/reclaim.ts",
+    "collect": "tsx scripts/collect.ts",
+    "watchtower": "tsx scripts/watchtower.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
