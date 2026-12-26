@@ -60,6 +60,9 @@ const envSchema = z.object({
   X402_PRICE_USDC: z.string().default("0.01"),
   // Requests per minute and per client on the endpoints that need no API key. 0 switches it off.
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).default(60),
+  // Reverse proxies in front of the service (0 = none). Behind a hosting platform's proxy set it to 1,
+  // otherwise every visitor shares the proxy's address and with it one rate-limit bucket.
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

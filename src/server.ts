@@ -19,6 +19,7 @@ export const createApp = (config: Config) => {
 
   const app = express();
   app.disable("x-powered-by");
+  if (config.TRUST_PROXY > 0) app.set("trust proxy", config.TRUST_PROXY);
   app.use(securityHeaders);
 
   // Order matters: the demo webhook reads the raw body, so `system` installs the JSON parser itself.
