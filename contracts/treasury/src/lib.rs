@@ -51,6 +51,13 @@ enum DataKey {
     LastSeen,
     /// Seconds of operator silence after which payers may reclaim.
     ReclaimAfter,
+    /// An invoice's record in its current shape. `Invoice` above holds records written before
+    /// `earned` existed; they are read as having earned nothing and rewritten here when touched.
+    Record(u64),
+    /// A second, independent key that may note deposits the operator has not recorded.
+    Watchtower,
+    /// A deposit noted by the watchtower, by its reference.
+    Note(BytesN<32>),
 }
 
 /// On-chain record of one invoice: who gets paid, and how much has moved.
@@ -64,6 +71,29 @@ pub struct Invoice {
     pub credited: i128,
     pub paid_out: i128,
     pub refunded: i128,
+    /// How much of this invoice's money the operator last reported as owed to the recipients,
+    /// counting what was already paid out. The rest of what the invoice holds is the payers'.
+    pub earned: i128,
+}
+
+/// The record's shape before `earned` was added.
+#[contracttype]
+struct InvoiceV1 {
+    token: Address,
+    recipients: Vec<(Address, u32)>,
+    credited: i128,
+    paid_out: i128,
+    refunded: i128,
+}
+
+/// A deposit the watchtower saw arrive that the operator had not recorded.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub id: u64,
+    pub token: Address,
+    pub from: Address,
+    pub amount: i128,
 }
 
 #[contracterror]
@@ -84,6 +114,10 @@ pub enum Error {
     /// The operator has been seen recently: payers cannot reclaim, the operator refunds.
     OperatorActive = 8,
     InvalidPeriod = 9,
+    /// No watchtower is appointed, or no such note exists.
+    UnknownNote = 10,
+    /// The operator dealt with this deposit after all: the note is void.
+    AlreadyHandled = 11,
 }
 
 #[contractevent]
@@ -108,6 +142,15 @@ pub struct Refunded {
     pub id: u64,
     pub to: Address,
     pub amount: i128,
+}
+
+#[contractevent]
+pub struct Noted {
+    #[topic]
+    pub id: u64,
+    pub from: Address,
+    pub amount: i128,
+    pub reference: BytesN<32>,
 }
 
 #[contractevent]
@@ -144,17 +187,49 @@ fn held(env: &Env, token: &Address) -> i128 {
     token::Client::new(env, token).balance(&env.current_contract_address())
 }
 
+fn find(env: &Env, id: u64) -> Option<Invoice> {
+    if let Some(record) = env.storage().persistent().get(&DataKey::Record(id)) {
+        return Some(record);
+    }
+    let old: Option<InvoiceV1> = env.storage().persistent().get(&DataKey::Invoice(id));
+    old.map(|v1| Invoice {
+        token: v1.token,
+        recipients: v1.recipients,
+        credited: v1.credited,
+        paid_out: v1.paid_out,
+        refunded: v1.refunded,
+        earned: 0,
+    })
+}
+
 fn load(env: &Env, id: u64) -> Invoice {
-    env.storage()
-        .persistent()
-        .get(&DataKey::Invoice(id))
-        .unwrap_or_else(|| panic_with_error!(env, Error::UnknownInvoice))
+    find(env, id).unwrap_or_else(|| panic_with_error!(env, Error::UnknownInvoice))
 }
 
 fn store(env: &Env, id: u64, invoice: &Invoice) {
-    let key = DataKey::Invoice(id);
+    let key = DataKey::Record(id);
     env.storage().persistent().set(&key, invoice);
     keep(env, &key);
+}
+
+/// What an invoice still holds, and how much of that is owed to its recipients.
+fn held_and_owed(invoice: &Invoice) -> (i128, i128) {
+    let holds = invoice.credited - invoice.paid_out - invoice.refunded;
+    let owed = (invoice.earned - invoice.paid_out).clamp(0, holds);
+    (holds, owed)
+}
+
+/// Panics unless the operator has been silent for the whole reclaim period.
+fn require_silence(env: &Env) {
+    let last: Option<u64> = env.storage().instance().get(&DataKey::LastSeen);
+    let silent_for = match last {
+        Some(seen) => env.ledger().timestamp().saturating_sub(seen),
+        // No record at all means the operator has not been watched yet, not that it is gone.
+        None => 0,
+    };
+    if silent_for < reclaim_after_of(env) {
+        panic_with_error!(env, Error::OperatorActive);
+    }
 }
 
 fn reclaim_after_of(env: &Env) -> u64 {
@@ -196,6 +271,36 @@ fn pay_back(env: &Env, id: u64, to: &Address, amount: i128, mut invoice: Invoice
         allocated_of(env, &invoice.token) - amount,
     );
     token::Client::new(env, &invoice.token).transfer(&env.current_contract_address(), to, &amount);
+}
+
+/// Pays `amount` of invoice `id` to its recorded recipients in their recorded shares.
+fn pay_out(env: &Env, id: u64, amount: i128, mut invoice: Invoice) {
+    invoice.paid_out += amount;
+    store(env, id, &invoice);
+    set_allocated(
+        env,
+        &invoice.token,
+        allocated_of(env, &invoice.token) - amount,
+    );
+
+    let client = token::Client::new(env, &invoice.token);
+    let here = env.current_contract_address();
+    let mut rest = amount;
+    for (index, (to, bps)) in invoice.recipients.iter().enumerate() {
+        if index == 0 {
+            continue;
+        }
+        let share = amount * bps as i128 / BPS;
+        if share > 0 {
+            client.transfer(&here, &to, &share);
+            rest -= share;
+        }
+    }
+    if rest > 0 {
+        let (first, _) = invoice.recipients.get_unchecked(0);
+        client.transfer(&here, &first, &rest);
+    }
+    Settled { id, amount }.publish(env);
 }
 
 fn check_terms(env: &Env, recipients: &Vec<(Address, u32)>) {
@@ -246,7 +351,7 @@ impl Treasury {
     }
 
     pub fn invoice(env: Env, id: u64) -> Option<Invoice> {
-        env.storage().persistent().get(&DataKey::Invoice(id))
+        find(&env, id)
     }
 
     /// How much `payer` could still be refunded from invoice `id`.
@@ -263,6 +368,10 @@ impl Treasury {
     /// The money must really be here and not already credited elsewhere. `reference` identifies
     /// the deposit (a hash of its transfer event id): crediting the same reference again does
     /// nothing and returns `false`, so a retry after an unknown outcome is safe.
+    ///
+    /// `earned` is how much of the invoice's money is now owed to its recipients in total,
+    /// counting what was already paid out. It decides who can take what if the operator goes
+    /// silent: recipients `collect` that much, payers `reclaim` the rest.
     pub fn credit(
         env: Env,
         id: u64,
@@ -271,11 +380,14 @@ impl Treasury {
         from: Address,
         amount: i128,
         reference: BytesN<32>,
+        earned: i128,
     ) -> bool {
         Self::operator(env.clone()).require_auth();
         touch(&env);
-        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
-        if amount <= 0 {
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        if amount <= 0 || earned < 0 {
             panic_with_error!(&env, Error::InvalidAmount);
         }
         let seen = DataKey::Seen(reference.clone());
@@ -298,6 +410,7 @@ impl Treasury {
                     credited: 0,
                     paid_out: 0,
                     refunded: 0,
+                    earned: 0,
                 }
             }
         };
@@ -309,6 +422,7 @@ impl Treasury {
         set_allocated(&env, &token, allocated + amount);
 
         invoice.credited += amount;
+        invoice.earned = earned;
         store(&env, id, &invoice);
 
         let payer = DataKey::Payer(id, from.clone());
@@ -334,39 +448,14 @@ impl Treasury {
     pub fn settle(env: Env, id: u64, amount: i128) {
         Self::operator(env.clone()).require_auth();
         touch(&env);
-        let mut invoice = load(&env, id);
+        let invoice = load(&env, id);
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
         }
         if amount > invoice.credited - invoice.paid_out - invoice.refunded {
             panic_with_error!(&env, Error::ExceedsAvailable);
         }
-        invoice.paid_out += amount;
-        store(&env, id, &invoice);
-        set_allocated(
-            &env,
-            &invoice.token,
-            allocated_of(&env, &invoice.token) - amount,
-        );
-
-        let client = token::Client::new(&env, &invoice.token);
-        let here = env.current_contract_address();
-        let mut rest = amount;
-        for (index, (to, bps)) in invoice.recipients.iter().enumerate() {
-            if index == 0 {
-                continue;
-            }
-            let share = amount * bps as i128 / BPS;
-            if share > 0 {
-                client.transfer(&here, &to, &share);
-                rest -= share;
-            }
-        }
-        if rest > 0 {
-            let (first, _) = invoice.recipients.get_unchecked(0);
-            client.transfer(&here, &first, &rest);
-        }
-        Settled { id, amount }.publish(&env);
+        pay_out(&env, id, amount, invoice);
     }
 
     /// Operator sends `amount` of an invoice's money back to `to`, which must be an address that
@@ -391,12 +480,17 @@ impl Treasury {
         env.storage()
             .instance()
             .set(&DataKey::LastSeen, &env.ledger().timestamp());
-        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
     }
 
     /// Ledger time of the operator's last recorded sign of life; 0 if there has been none.
     pub fn last_seen(env: Env) -> u64 {
-        env.storage().instance().get(&DataKey::LastSeen).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::LastSeen)
+            .unwrap_or(0)
     }
 
     /// Seconds of operator silence after which payers may reclaim.
@@ -410,25 +504,21 @@ impl Treasury {
         if !(RECLAIM_AFTER_MIN..=RECLAIM_AFTER_MAX).contains(&seconds) {
             panic_with_error!(&env, Error::InvalidPeriod);
         }
-        env.storage().instance().set(&DataKey::ReclaimAfter, &seconds);
+        env.storage()
+            .instance()
+            .set(&DataKey::ReclaimAfter, &seconds);
     }
 
-    /// A payer takes back what it paid into invoice `id` and the invoice still holds. Needs no
+    /// A payer takes back what it paid into invoice `id`, the invoice still holds and the
+    /// operator did not report as owed to the recipients. Needs no
     /// operator and no admin, only the payer's own signature, and works only once the operator
     /// has shown no sign of life for `reclaim_after` seconds. Returns the amount sent back.
     pub fn reclaim(env: Env, id: u64, payer: Address) -> i128 {
         payer.require_auth();
-        let last: Option<u64> = env.storage().instance().get(&DataKey::LastSeen);
-        let silent_for = match last {
-            Some(seen) => env.ledger().timestamp().saturating_sub(seen),
-            // No record at all means the operator has not been watched yet, not that it is gone.
-            None => 0,
-        };
-        if silent_for < reclaim_after_of(&env) {
-            panic_with_error!(&env, Error::OperatorActive);
-        }
+        require_silence(&env);
         let invoice = load(&env, id);
-        let available = invoice.credited - invoice.paid_out - invoice.refunded;
+        let (holds, owed) = held_and_owed(&invoice);
+        let available = holds - owed;
         let paid: i128 = env
             .storage()
             .persistent()
@@ -446,6 +536,155 @@ impl Treasury {
         }
         .publish(&env);
         amount
+    }
+
+    /// Operator reports, without a deposit, how much of an invoice's money is now owed to its
+    /// recipients in total (a prepaid tab being spent, for example).
+    pub fn confirm(env: Env, id: u64, earned: i128) {
+        Self::operator(env.clone()).require_auth();
+        touch(&env);
+        if earned < 0 {
+            panic_with_error!(&env, Error::InvalidAmount);
+        }
+        let mut invoice = load(&env, id);
+        invoice.earned = earned;
+        store(&env, id, &invoice);
+    }
+
+    /// A recipient of invoice `id` has everything the invoice owes its recipients paid out, in
+    /// the recorded shares, once the operator has been silent for the reclaim period. Returns
+    /// the amount paid out.
+    pub fn collect(env: Env, id: u64, recipient: Address) -> i128 {
+        recipient.require_auth();
+        require_silence(&env);
+        let invoice = load(&env, id);
+        if !invoice.recipients.iter().any(|(to, _)| to == recipient) {
+            panic_with_error!(&env, Error::NotRefundable);
+        }
+        let (_, owed) = held_and_owed(&invoice);
+        if owed <= 0 {
+            panic_with_error!(&env, Error::ExceedsAvailable);
+        }
+        pay_out(&env, id, owed, invoice);
+        owed
+    }
+
+    pub fn watchtower(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Watchtower)
+    }
+
+    /// Admin-only: appoint the watchtower, a key held apart from the operator.
+    pub fn set_watchtower(env: Env, watchtower: Address) {
+        Self::admin(env.clone()).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::Watchtower, &watchtower);
+    }
+
+    /// The watchtower notes a deposit that arrived for invoice `id` and that the operator has
+    /// not recorded. A note moves nothing and means nothing while the operator works: it only
+    /// lets `from` take the deposit back (`reclaim_noted`) if the operator stays silent for the
+    /// reclaim period. Returns `false` if the deposit is already recorded or noted.
+    pub fn note(
+        env: Env,
+        id: u64,
+        token: Address,
+        from: Address,
+        amount: i128,
+        reference: BytesN<32>,
+    ) -> bool {
+        match Self::watchtower(env.clone()) {
+            Some(watchtower) => watchtower.require_auth(),
+            None => panic_with_error!(&env, Error::UnknownNote),
+        }
+        if amount <= 0 {
+            panic_with_error!(&env, Error::InvalidAmount);
+        }
+        let key = DataKey::Note(reference.clone());
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Seen(reference.clone()))
+            || env.storage().persistent().has(&key)
+        {
+            return false;
+        }
+        env.storage().persistent().set(
+            &key,
+            &Note {
+                id,
+                token,
+                from: from.clone(),
+                amount,
+            },
+        );
+        keep(&env, &key);
+        Noted {
+            id,
+            from,
+            amount,
+            reference,
+        }
+        .publish(&env);
+        true
+    }
+
+    pub fn noted(env: Env, reference: BytesN<32>) -> Option<Note> {
+        env.storage().persistent().get(&DataKey::Note(reference))
+    }
+
+    /// Whether the operator has dealt with the deposit `reference` (credited or returned it).
+    pub fn handled(env: Env, reference: BytesN<32>) -> bool {
+        env.storage().persistent().has(&DataKey::Seen(reference))
+    }
+
+    /// The sender of a noted deposit takes it back, with their own signature, once the operator
+    /// has been silent for the reclaim period. Only money not credited to any invoice is used.
+    pub fn reclaim_noted(env: Env, reference: BytesN<32>) -> i128 {
+        let key = DataKey::Note(reference.clone());
+        let note: Note = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::UnknownNote));
+        note.from.require_auth();
+        require_silence(&env);
+        let seen = DataKey::Seen(reference);
+        if env.storage().persistent().has(&seen) {
+            panic_with_error!(&env, Error::AlreadyHandled);
+        }
+        if held(&env, &note.token) - allocated_of(&env, &note.token) < note.amount {
+            panic_with_error!(&env, Error::InsufficientUnallocated);
+        }
+        env.storage().persistent().set(&seen, &true);
+        keep(&env, &seen);
+        env.storage().persistent().remove(&key);
+        token::Client::new(&env, &note.token).transfer(
+            &env.current_contract_address(),
+            &note.from,
+            &note.amount,
+        );
+        Reclaimed {
+            id: note.id,
+            to: note.from,
+            amount: note.amount,
+        }
+        .publish(&env);
+        note.amount
+    }
+
+    /// Operator returns a deposit that was never credited to an invoice (unknown id, wrong
+    /// asset, arrived after expiry) to its sender, and marks it as dealt with so that a
+    /// watchtower note for the same deposit can never pay it a second time.
+    pub fn give_back(env: Env, token: Address, to: Address, amount: i128, reference: BytesN<32>) {
+        let seen = DataKey::Seen(reference);
+        // Already credited, returned, or taken back by its sender through a note: never twice.
+        if env.storage().persistent().has(&seen) {
+            panic_with_error!(&env, Error::AlreadyHandled);
+        }
+        Self::withdraw(env.clone(), token, to, amount);
+        env.storage().persistent().set(&seen, &true);
+        keep(&env, &seen);
     }
 
     /// Operator moves money that is NOT credited to any invoice: deposits to an unknown id, in

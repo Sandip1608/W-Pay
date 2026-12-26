@@ -59,6 +59,7 @@ impl Fixture<'_> {
             &self.payer,
             &amount,
             &self.reference(n),
+            &0,
         )
     }
 }
@@ -78,7 +79,10 @@ fn credit_writes_the_terms_and_locks_the_money() {
     assert!(f.credit(7, 400, 1));
     let invoice = f.treasury.invoice(&7).unwrap();
     assert_eq!(invoice.recipients, f.terms());
-    assert_eq!((invoice.credited, invoice.paid_out, invoice.refunded), (400, 0, 0));
+    assert_eq!(
+        (invoice.credited, invoice.paid_out, invoice.refunded),
+        (400, 0, 0)
+    );
     assert_eq!(f.treasury.allocated(&f.token.address), 400);
     assert_eq!(f.treasury.paid_by(&7, &f.payer), 400);
 }
@@ -105,6 +109,7 @@ fn terms_cannot_be_changed_by_a_later_credit() {
         &f.payer,
         &100,
         &f.reference(2),
+        &0,
     );
     assert_eq!(res, Err(Ok(Error::TermsMismatch.into())));
     assert_eq!(f.treasury.invoice(&7).unwrap().recipients, f.terms());
@@ -115,7 +120,11 @@ fn terms_must_add_up_to_exactly_one_hundred_percent() {
     let f = setup();
     for bad in [
         vec![&f.env, (f.merchant.clone(), 9_999_u32)],
-        vec![&f.env, (f.merchant.clone(), 6_000_u32), (f.partner.clone(), 5_000_u32)],
+        vec![
+            &f.env,
+            (f.merchant.clone(), 6_000_u32),
+            (f.partner.clone(), 5_000_u32),
+        ],
         Vec::new(&f.env),
     ] {
         let res = f.treasury.mock_all_auths().try_credit(
@@ -125,6 +134,7 @@ fn terms_must_add_up_to_exactly_one_hundred_percent() {
             &f.payer,
             &100,
             &f.reference(3),
+            &0,
         );
         assert_eq!(res, Err(Ok(Error::InvalidTerms.into())));
     }
@@ -142,6 +152,7 @@ fn money_that_is_not_there_cannot_be_credited() {
         &f.payer,
         &200,
         &f.reference(2),
+        &0,
     );
     assert_eq!(res, Err(Ok(Error::InsufficientUnallocated.into())));
 }
@@ -237,10 +248,21 @@ fn nothing_moves_without_the_operator() {
     // No signature at all.
     assert!(f.treasury.try_settle(&7, &100).is_err());
     assert!(f.treasury.try_refund(&7, &f.payer, &100).is_err());
-    assert!(f.treasury.try_withdraw(&f.token.address, &thief, &100).is_err());
     assert!(f
         .treasury
-        .try_credit(&8, &f.token.address, &f.terms(), &thief, &100, &f.reference(9))
+        .try_withdraw(&f.token.address, &thief, &100)
+        .is_err());
+    assert!(f
+        .treasury
+        .try_credit(
+            &8,
+            &f.token.address,
+            &f.terms(),
+            &thief,
+            &100,
+            &f.reference(9),
+            &0
+        )
         .is_err());
     // Someone else's signature.
     let args = (f.token.address.clone(), thief.clone(), 100_i128).into_val(&f.env);
@@ -301,10 +323,14 @@ fn reclaim_as(f: &Fixture, who: &Address, id: u64) -> Result<i128, Error> {
         .try_reclaim(&id, who);
     match result {
         Ok(Ok(amount)) => Ok(amount),
-        Err(Ok(error)) => Err([Error::NotRefundable, Error::OperatorActive, Error::UnknownInvoice]
-            .into_iter()
-            .find(|known| error == soroban_sdk::Error::from_contract_error(*known as u32))
-            .unwrap_or_else(|| panic!("unexpected contract error: {error:?}"))),
+        Err(Ok(error)) => Err([
+            Error::NotRefundable,
+            Error::OperatorActive,
+            Error::UnknownInvoice,
+        ]
+        .into_iter()
+        .find(|known| error == soroban_sdk::Error::from_contract_error(*known as u32))
+        .unwrap_or_else(|| panic!("unexpected contract error: {error:?}"))),
         other => panic!("unexpected result: {other:?}"),
     }
 }
@@ -332,7 +358,10 @@ fn after_the_silence_a_payer_takes_back_exactly_what_it_paid_with_only_its_own_s
     assert_eq!(f.token.balance(&f.payer), 100);
     assert_eq!(f.treasury.allocated(&f.token.address), 0);
     let invoice = f.treasury.invoice(&7).unwrap();
-    assert_eq!((invoice.credited, invoice.paid_out, invoice.refunded), (100, 0, 100));
+    assert_eq!(
+        (invoice.credited, invoice.paid_out, invoice.refunded),
+        (100, 0, 100)
+    );
     assert_eq!(f.treasury.paid_by(&7, &f.payer), 0);
     // Nothing is left to take a second time.
     assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::NotRefundable));
@@ -429,8 +458,16 @@ fn only_the_admin_sets_the_period_and_only_within_bounds() {
     let f = setup();
     f.treasury.mock_all_auths().set_reclaim_after(&3_600);
     assert_eq!(f.treasury.reclaim_after(), 3_600);
-    assert!(f.treasury.mock_all_auths().try_set_reclaim_after(&299).is_err());
-    assert!(f.treasury.mock_all_auths().try_set_reclaim_after(&(90 * DAY_SECONDS + 1)).is_err());
+    assert!(f
+        .treasury
+        .mock_all_auths()
+        .try_set_reclaim_after(&299)
+        .is_err());
+    assert!(f
+        .treasury
+        .mock_all_auths()
+        .try_set_reclaim_after(&(90 * DAY_SECONDS + 1))
+        .is_err());
     let stranger = Address::generate(&f.env);
     let forged = f
         .treasury
@@ -446,4 +483,291 @@ fn only_the_admin_sets_the_period_and_only_within_bounds() {
         .try_set_reclaim_after(&300);
     assert!(forged.is_err());
     assert_eq!(f.treasury.reclaim_after(), 3_600);
+}
+
+impl Fixture<'_> {
+    /// A credit that also reports how much of the invoice is owed to its recipients.
+    fn credit_earned(&self, id: u64, amount: i128, n: u8, earned: i128) -> bool {
+        self.treasury.mock_all_auths().credit(
+            &id,
+            &self.token.address,
+            &self.terms(),
+            &self.payer,
+            &amount,
+            &self.reference(n),
+            &earned,
+        )
+    }
+}
+
+const SILENT: u64 = 1_000_000 + 14 * DAY_SECONDS;
+
+#[test]
+fn after_the_silence_recipients_collect_what_was_earned_and_the_payer_only_the_rest() {
+    let f = setup();
+    at(&f, 1_000_000);
+    // The customer paid 120 for a 100 invoice: 100 is the recipients', 20 is still the payer's.
+    f.credit_earned(7, 120, 1, 100);
+    assert_eq!(f.treasury.invoice(&7).unwrap().earned, 100);
+    let all = f.treasury.mock_all_auths();
+    // Neither side can act while the operator is alive.
+    assert_eq!(
+        all.try_collect(&7, &f.merchant),
+        Err(Ok(Error::OperatorActive.into()))
+    );
+    at(&f, SILENT);
+    // Someone who is not a recipient cannot trigger a payout.
+    let stranger = Address::generate(&f.env);
+    assert_eq!(
+        all.try_collect(&7, &stranger),
+        Err(Ok(Error::NotRefundable.into()))
+    );
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(20));
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::NotRefundable));
+    // Any one recipient triggers the payout for all of them, in the recorded shares.
+    assert_eq!(all.collect(&7, &f.partner), 100);
+    assert_eq!(f.token.balance(&f.merchant), 87 + 1);
+    assert_eq!(f.token.balance(&f.partner), 10);
+    assert_eq!(f.token.balance(&f.platform), 2);
+    assert_eq!(f.token.balance(&f.payer), 20);
+    assert_eq!(f.treasury.allocated(&f.token.address), 0);
+    assert_eq!(
+        all.try_collect(&7, &f.merchant),
+        Err(Ok(Error::ExceedsAvailable.into()))
+    );
+}
+
+#[test]
+fn it_makes_no_difference_which_side_goes_first() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit_earned(7, 120, 1, 100);
+    at(&f, SILENT);
+    assert_eq!(f.treasury.mock_all_auths().collect(&7, &f.merchant), 100);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(20));
+    assert_eq!(f.token.balance(&f.treasury.address), 1_000 - 120);
+}
+
+#[test]
+fn what_was_already_paid_out_or_refunded_is_not_owed_twice() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit_earned(7, 100, 1, 100);
+    let all = f.treasury.mock_all_auths();
+    all.settle(&7, &60);
+    f.credit_earned(8, 100, 2, 100);
+    all.refund(&8, &f.payer, &30);
+    at(&f, SILENT);
+    // Invoice 7: 100 earned, 60 already paid: 40 left for the recipients, nothing for the payer.
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::NotRefundable));
+    assert_eq!(all.collect(&7, &f.merchant), 40);
+    // Invoice 8: 30 went back to the payer, so it holds 70 and cannot owe more than that.
+    assert_eq!(all.collect(&8, &f.merchant), 70);
+    assert_eq!(reclaim_as(&f, &f.payer, 8), Err(Error::NotRefundable));
+    assert_eq!(f.treasury.allocated(&f.token.address), 0);
+}
+
+#[test]
+fn the_operator_can_report_earnings_without_a_deposit() {
+    let f = setup();
+    at(&f, 1_000_000);
+    // A prepaid tab: 100 put in, nothing spent yet.
+    f.credit_earned(7, 100, 1, 0);
+    f.treasury.mock_all_auths().confirm(&7, &30);
+    assert!(f.treasury.try_confirm(&7, &50).is_err());
+    at(&f, SILENT);
+    assert_eq!(f.treasury.mock_all_auths().collect(&7, &f.merchant), 30);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(70));
+}
+
+#[test]
+fn collect_needs_the_recipients_signature() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit_earned(7, 100, 1, 100);
+    at(&f, SILENT);
+    assert!(f.treasury.try_collect(&7, &f.merchant).is_err());
+    assert_eq!(f.token.balance(&f.merchant), 0);
+}
+
+#[test]
+fn records_written_before_earned_existed_still_work() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.env.as_contract(&f.treasury.address, || {
+        f.env.storage().persistent().set(
+            &DataKey::Invoice(7),
+            &InvoiceV1 {
+                token: f.token.address.clone(),
+                recipients: f.terms(),
+                credited: 100,
+                paid_out: 0,
+                refunded: 0,
+            },
+        );
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Allocated(f.token.address.clone()), &100_i128);
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Payer(7, f.payer.clone()), &100_i128);
+    });
+    let old = f.treasury.invoice(&7).unwrap();
+    assert_eq!((old.credited, old.earned), (100, 0));
+    // A new credit, a payout and a refund all work on it and move it to the current shape.
+    f.credit_earned(7, 50, 1, 120);
+    let all = f.treasury.mock_all_auths();
+    all.settle(&7, &100);
+    all.refund(&7, &f.payer, &30);
+    let now = f.treasury.invoice(&7).unwrap();
+    assert_eq!(
+        (now.credited, now.paid_out, now.refunded, now.earned),
+        (150, 100, 30, 120)
+    );
+    assert_eq!(f.treasury.allocated(&f.token.address), 20);
+}
+
+fn appoint_watchtower(f: &Fixture) -> Address {
+    let watchtower = Address::generate(&f.env);
+    f.treasury.mock_all_auths().set_watchtower(&watchtower);
+    watchtower
+}
+
+#[test]
+fn a_deposit_the_operator_never_recorded_goes_back_to_its_sender_through_a_note() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    all.heartbeat();
+    // Without a watchtower nobody can note anything.
+    assert_eq!(
+        all.try_note(&9, &f.token.address, &f.payer, &50, &f.reference(1)),
+        Err(Ok(Error::UnknownNote.into()))
+    );
+    appoint_watchtower(&f);
+    // The operator stops; a deposit of 50 arrives afterwards and the watchtower notes it.
+    at(&f, 1_000_000 + 3_600);
+    assert!(all.note(&9, &f.token.address, &f.payer, &50, &f.reference(1)));
+    assert!(!all.note(&9, &f.token.address, &f.payer, &50, &f.reference(1)));
+    assert_eq!(f.treasury.noted(&f.reference(1)).unwrap().amount, 50);
+    // A note moves nothing and locks nothing.
+    assert_eq!(f.treasury.allocated(&f.token.address), 0);
+    assert_eq!(
+        all.try_reclaim_noted(&f.reference(1)),
+        Err(Ok(Error::OperatorActive.into()))
+    );
+    at(&f, SILENT);
+    assert_eq!(all.reclaim_noted(&f.reference(1)), 50);
+    assert_eq!(f.token.balance(&f.payer), 50);
+    assert_eq!(
+        all.try_reclaim_noted(&f.reference(1)),
+        Err(Ok(Error::UnknownNote.into()))
+    );
+    assert_eq!(f.token.balance(&f.payer), 50);
+}
+
+#[test]
+fn only_the_watchtower_notes_and_only_the_sender_takes_the_deposit_back() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.treasury.mock_all_auths().heartbeat();
+    let watchtower = appoint_watchtower(&f);
+    let sign = |who: &Address| {
+        f.treasury
+            .mock_auths(&[MockAuth {
+                address: who,
+                invoke: &MockAuthInvoke {
+                    contract: &f.treasury.address,
+                    fn_name: "note",
+                    args: (
+                        9_u64,
+                        f.token.address.clone(),
+                        f.payer.clone(),
+                        50_i128,
+                        f.reference(1),
+                    )
+                        .into_val(&f.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_note(&9, &f.token.address, &f.payer, &50, &f.reference(1))
+    };
+    // Not the payer, not even the admin (who is the operator here): only the watchtower.
+    assert!(sign(&f.payer).is_err());
+    assert!(sign(&f.admin).is_err());
+    assert_eq!(sign(&watchtower), Ok(Ok(true)));
+    at(&f, SILENT);
+    // Without the sender's signature the note pays nobody.
+    assert!(f.treasury.try_reclaim_noted(&f.reference(1)).is_err());
+    assert_eq!(f.token.balance(&f.payer), 0);
+}
+
+#[test]
+fn a_note_is_void_once_the_operator_has_dealt_with_the_deposit() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    appoint_watchtower(&f);
+    all.heartbeat();
+    all.note(&7, &f.token.address, &f.payer, &50, &f.reference(1));
+    all.note(&8, &f.token.address, &f.payer, &40, &f.reference(2));
+    // The operator was only slow: it credits the first deposit and returns the second.
+    f.credit_earned(7, 50, 1, 50);
+    all.give_back(&f.token.address, &f.payer, &40, &f.reference(2));
+    assert!(f.treasury.handled(&f.reference(1)) && f.treasury.handled(&f.reference(2)));
+    assert_eq!(f.token.balance(&f.payer), 40);
+    // And a deposit already dealt with cannot be noted at all.
+    assert!(!all.note(&7, &f.token.address, &f.payer, &50, &f.reference(1)));
+    at(&f, SILENT);
+    assert_eq!(
+        all.try_reclaim_noted(&f.reference(1)),
+        Err(Ok(Error::AlreadyHandled.into()))
+    );
+    assert_eq!(
+        all.try_reclaim_noted(&f.reference(2)),
+        Err(Ok(Error::AlreadyHandled.into()))
+    );
+    assert_eq!(f.token.balance(&f.payer), 40);
+}
+
+#[test]
+fn a_note_can_never_reach_money_credited_to_invoices() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    appoint_watchtower(&f);
+    // Everything the treasury holds is credited to an invoice.
+    f.credit_earned(7, 1_000, 1, 1_000);
+    // A dishonest watchtower notes a deposit that never happened, for its own friend.
+    let friend = Address::generate(&f.env);
+    all.note(&9, &f.token.address, &friend, &50, &f.reference(2));
+    at(&f, SILENT);
+    assert_eq!(
+        all.try_reclaim_noted(&f.reference(2)),
+        Err(Ok(Error::InsufficientUnallocated.into()))
+    );
+    assert_eq!(f.token.balance(&friend), 0);
+    assert_eq!(all.collect(&7, &f.merchant), 1_000);
+}
+
+#[test]
+fn an_operator_that_comes_back_cannot_return_a_deposit_its_sender_already_took_back() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    appoint_watchtower(&f);
+    all.heartbeat();
+    all.note(&9, &f.token.address, &f.payer, &50, &f.reference(1));
+    at(&f, SILENT);
+    assert_eq!(all.reclaim_noted(&f.reference(1)), 50);
+    // The operator returns and, not knowing, tries to refund or credit the same deposit.
+    assert_eq!(
+        all.try_give_back(&f.token.address, &f.payer, &50, &f.reference(1)),
+        Err(Ok(Error::AlreadyHandled.into()))
+    );
+    assert!(!f.credit_earned(9, 50, 1, 50));
+    assert_eq!(f.token.balance(&f.payer), 50);
+    assert_eq!(f.treasury.allocated(&f.token.address), 0);
 }
