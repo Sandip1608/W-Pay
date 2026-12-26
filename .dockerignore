@@ -1,0 +1,11 @@
+node_modules
+.git
+.github
+.env
+data
+*.db
+*.db-*
+contracts
+docs
+test
+examples

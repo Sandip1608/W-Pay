@@ -1,0 +1,18 @@
+# docker compose up --build   → http://localhost:3000
+# Reads the same .env as `npm start` (TREASURY_CONTRACT_ID is required; `npm run setup` writes one).
+services:
+  w-pay:
+    build: .
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      DB_PATH: /app/data/w-pay.db
+    ports:
+      - "${WPAY_PORT:-3000}:3000"
+    volumes:
+      - w-pay-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  w-pay-data:
