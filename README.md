@@ -23,7 +23,7 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 | | |
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare: setup funds a testnet payer by itself. |
-| **Check it** | `npm run check` runs the typecheck, the linter and 91 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 22 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
+| **Check it** | `npm run check` runs the typecheck, the linter and 93 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 33 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
 | **On chain** | Treasury contract [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [Live on testnet](#live-on-testnet) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the Full Orbit submission period; the first commit is dated 25 December 2026. There is no earlier codebase behind it. |
 | **What is not real** | [What is real, what is demo-only](#what-is-real-what-is-demo-only) says exactly which parts are testnet conveniences. |
@@ -264,7 +264,8 @@ itself was tried against each rule and rejected by the contract: refund to an ad
 (`Error(Contract, #7)`), payout above what the invoice holds (`#6`), withdrawal of credited money (`#4`),
 changed payout terms (`#3`).
 
-| After the operator has been silent for `reclaim_after` seconds, a payer can call `reclaim` with their own key | Customers' money being stuck if the service disappears (see 9 below) |
+| After the operator has been silent for `reclaim_after` seconds, recipients `collect` what the invoice owes them and payers `reclaim` the rest, each with their own key | Anyone's money being stuck if the service disappears (see 9 below) |
+| A deposit the operator dealt with (`credit`, `give_back`) or its sender took back can never be paid again | Paying the same deposit twice |
 
 What this does not remove: the service is still the one that says which deposit belongs to which invoice, and
 the terms are written at the first credit, not when the invoice is created. The admin key can still upgrade
@@ -334,31 +335,51 @@ The wait applies to every payment to an unknown address, so a genuine mistake is
 rather than at once. A reference fixes its address, so it can be registered once. The address key (`wak_…`)
 is shown once, at signup.
 
-### 9. If the service disappears, payers take their money back themselves
+### 9. If the service disappears, everyone gets what they were owed
 
 A payment processor holds other people's money between payment and payout. If W-Pay's server vanished, that
-money would sit in the treasury with nobody able to move it. The contract closes that gap:
+money would sit in the treasury with nobody able to move it. The contract closes that gap for both sides:
 
-- Everything the operator does (`credit`, `settle`, `refund`, `withdraw`, or a bare `heartbeat`) is recorded
-  as a sign of life.
-- Once there has been none for `reclaim_after` seconds (14 days unless the admin sets another period, between
-  5 minutes and 90 days), anyone who paid an invoice can call `reclaim(invoice, payer)` with their own key.
-  No server, operator or admin is involved.
-- It returns what that payer paid and the invoice still holds, to that payer, and nothing else. Money already
-  paid out to the merchant is not touched, and nobody can reclaim for someone else.
-- An operator that is alive closes the door again just by working, so a customer cannot use it to pull back
-  a payment for goods they received while the service is running. The server sends a `heartbeat` by itself
-  when half the period has passed quietly (`src/keepalive.ts`).
+- Everything the operator does (`credit`, `settle`, `refund`, a bare `heartbeat`, ...) is recorded as a sign
+  of life. Once there has been none for `reclaim_after` seconds (14 days unless the admin sets another period,
+  between 5 minutes and 90 days), the people the money belongs to can move it themselves, each with their own
+  key. No server, operator or admin is involved.
+- **The contract knows whose it is.** With every deposit the operator also reports how much of the invoice is
+  now owed to its recipients (`earned`). A paid invoice is owed to the merchant. An overpayment's excess and
+  the unspent part of a prepaid tab are still the payer's. A tab's spending is reported every few minutes
+  (`TAB_REPORT_SECONDS`).
+- **Merchants:** any recipient of an invoice calls `collect`, and the contract pays out what is owed to all
+  recipients in their recorded shares. A merchant who delivered is paid even if the service never returns.
+- **Payers:** `reclaim` returns what that payer put in and the invoice does not owe its recipients. Nobody can
+  reclaim for someone else, and a customer cannot pull back money a merchant has earned.
+- **Payments that arrive after the operator stopped** are not on the contract's books, because a transfer to
+  a `W...` address runs no contract code. A **watchtower** covers them: a small program with its own key
+  (`npm run watchtower`), run apart from the server, that writes a note in the contract for any deposit the
+  operator has not recorded or returned within a grace period. A note moves nothing and means nothing while
+  the operator works. After the silence, the sender of a noted deposit takes it back with `reclaim_noted`.
+  A note can only ever be paid from money that is not credited to any invoice, and never for a deposit the
+  operator did record or return.
+- An operator that is alive closes all of this again just by working. The server sends a `heartbeat` by
+  itself when half the period has passed quietly (`src/keepalive.ts`).
 
 ```bash
-PAYER_SECRET=S... npm run reclaim -- W...THE_ADDRESS_YOU_PAID     # needs only the address and your key
+RECIPIENT_SECRET=S... npm run collect -- W...INVOICE_ADDRESS                # a merchant: be paid what is owed
+PAYER_SECRET=S...     npm run reclaim -- W...ADDRESS_YOU_PAID               # a payer: take back what is yours
+PAYER_SECRET=S...     npm run reclaim -- W...ADDRESS_YOU_PAID --tx <hash>   # a payment the operator never recorded
+WATCHTOWER_SECRET=S... TREASURY_CONTRACT_ID=C... npm run watchtower         # the watchtower itself
 ```
 
-`GET /api/public/invoices/:id/onchain` shows when the operator was last seen and from when payers could
-reclaim. Limits: it covers money the operator had already reported to the contract (credited). A deposit
-that arrived after the operator stopped is not on the contract's books and cannot be reclaimed this way.
-And a merchant is exposed if the operator really is down for the whole period: unpaid-out money can go back
-to customers.
+`GET /api/public/invoices/:id/onchain` shows, for any invoice, how much is owed to recipients and how much to
+payers, when the operator was last seen, from when these calls would open, and the watchtower's address.
+
+What is still trusted, stated plainly:
+
+- The split between merchant and payer is the one the operator last reported. A tab's spending in the minutes
+  since its last report, or a refund a merchant asked for seconds before the service died, is not in it.
+- The watchtower is trusted not to invent deposits. If it did, it could reach only money that is not credited
+  to any invoice, and only after the operator's silence. The operator already has that same reach (`withdraw`).
+- If nobody runs a watchtower, a payment arriving after the operator stopped stays in the treasury. Running
+  one costs nothing while the operator works, since it writes only about deposits the operator missed.
 
 ## A shop that uses it
 
@@ -387,11 +408,11 @@ customers apart. For 10,000 customers who each pay once (mainnet reserve of 0.5 
 | --- | --- | --- | --- |
 | Shared address + memo | 0 | 0 | 1 |
 | One account per customer | 10,000 XLM (15,000 with a USDC trustline) | 0.2 XLM | 10,000 |
-| **W-Pay** | **0** | **844 XLM** | **1** |
+| **W-Pay** | **0** | **889 XLM** | **1** |
 
 There is also a fixed cost that does not depend on the number of customers: keeping the contract itself
-alive. Extending the treasury's code and instance to 90 days cost **12.9 XLM** in one transaction on testnet
-([`083c5446…37d4288c`](https://stellar.expert/explorer/testnet/tx/083c5446a9fbd46c97444ee60a74888556c06c47af61e070ac8259e137d4288c)), and another extension falls due roughly every 60 days; what a repeat costs has
+alive. Extending the treasury's code and instance to 90 days cost **16.9 XLM** in one transaction on testnet
+([`4a82ee86…b5118dd4`](https://stellar.expert/explorer/testnet/tx/4a82ee86fafbd3256e36e494ec4fa5c6c5c13db6e3905e4fa49d82e7b5118dd4); 12.9 XLM for the smaller contract before collect and the watchtower were added), and another extension falls due roughly every 60 days; what a repeat costs has
 not been measured. For a merchant with few payments this, not the per-invoice fee, is the main cost. Mainnet
 pricing may differ and has not been measured either.
 
@@ -402,8 +423,8 @@ contract:
 
 | Transaction | Fee | Example |
 | --- | --- | --- |
-| Record the first deposit to an address | 0.0834011 XLM | [`c4bcfebe…483c06c7`](https://stellar.expert/explorer/testnet/tx/c4bcfebeeb641be17426317c3b933cf3246de723dbfac4050d435b9c483c06c7) |
-| Record each later deposit to the same address | 0.0171482 XLM | [`51fdcfb3…8d130d14`](https://stellar.expert/explorer/testnet/tx/51fdcfb31f981f5aae8abc29a2eae48641932650e3ed8a13a8e715ff8d130d14) |
+| Record the first deposit to an address | 0.0879349 XLM | [`346fc985…017a79c2`](https://stellar.expert/explorer/testnet/tx/346fc9859bc72bca741da19ab28d588fbacc7b15a2210e00016dc158017a79c2) |
+| Record each later deposit to the same address | 0.0171623 XLM | [`74ad69cc…c6a26e60`](https://stellar.expert/explorer/testnet/tx/74ad69cce7d2cf09a0229aafa3774204550a1ebcc1d0117ff6ef7a8ec6a26e60) |
 | Pay out | 0.0009882 XLM | [`d428c9e5…453501b7`](https://stellar.expert/explorer/testnet/tx/d428c9e5fe384cf9e86316ffd3937fb4da6eb7f39a809ec3703edcd6453501b7) |
 
 So W-Pay ties up far less money for invoices and for customers who deposit now and then. For an address that
@@ -416,7 +437,7 @@ after a first deposit; whether a shorter period would cut the fee has not been m
 | What | Value |
 | --- | --- |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
-| Treasury wasm hash | `77218f07f2b395830102edcaf4d57fdeff41adb24103df6520a63cfb4c21e919` (upgraded in place on 26 Dec to add payer reclaim: upload [`e9d0fda5…de880f76`](https://stellar.expert/explorer/testnet/tx/e9d0fda5738d49c2b52634701ede4c2a109474ffc26b23e121241e1fde880f76), upgrade [`c4d6ad05…70392ba4`](https://stellar.expert/explorer/testnet/tx/c4d6ad058791f4f3a06f5be2fe8225c9110bba01dc419c5b56b7de3570392ba4); before that `e40734d5…e37841a2`) |
+| Treasury wasm hash | `ec2d86f5b39297c4de92c71190ebba4005dc5642170bb84dc50f7ff523549347` (upgraded in place on 26 Dec to add collect, reclaim and the watchtower: upload [`4ad7a74b…b9266bee`](https://stellar.expert/explorer/testnet/tx/4ad7a74b91d21b0b61fb80fb6ac0941295adf2e3641e036b4604d5aab9266bee), upgrade [`6376ead3…838d60b7`](https://stellar.expert/explorer/testnet/tx/6376ead3306f4dbd0db0830b591050912b6f2a0903505f5559e0e756838d60b7); before that `77218f07…4c21e919`, `e40734d5…e37841a2`) |
 | Deployer / admin / demo payer | `GC23QT6ZFYZB7I57VLKTAOGQABQS7KVKT54QVTXTTZWNKU2DURDVROQB` |
 | Assets | XLM `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, USDC (Circle testnet) `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | Wasm upload / contract deploy | [`c4de13c0…8241e6b3`](https://stellar.expert/explorer/testnet/tx/c4de13c0f40de1bafaffa88d66a33231a41d4928c27d92d94296502c8241e6b3) / [`635f71af…f05dd591`](https://stellar.expert/explorer/testnet/tx/635f71af5d94c8a5a2b2ed98057eaa0315bac57ff6d921deb90d839ef05dd591) |
@@ -447,8 +468,13 @@ after a first deposit; whether a shorter period would cut the fee has not been m
 | Derived address paid **before** it was registered (0.25 XLM, held), then registered for 0.2 XLM: credited as `OVERPAID` | [`587880a1…89cc7387`](https://stellar.expert/explorer/testnet/tx/587880a15df1590dc553d0215f923a94f2d7201fa7198651735160d189cc7387) |
 | …and the 0.05 XLM above the price refunded | [`04581261…20ab33b6`](https://stellar.expert/explorer/testnet/tx/04581261c6a50bfa0ab2a832873681da8a18ddaaa67b121d589464ff20ab33b6) |
 | A second unregistered address paid 0.15 XLM and never registered: returned when the one-minute hold ended | [`d533e9be…4dfaffda`](https://stellar.expert/explorer/testnet/tx/d533e9bec3451acd16534d5cc08aec450fdc4ce96145c4099c72a93a4dfaffda) / [`11a4c6e8…e3dbe00d`](https://stellar.expert/explorer/testnet/tx/11a4c6e8068a01346c9c7551f520977c0a90b1b561990143c589e091e3dbe00d) |
-| **Payer reclaim**, on a separate treasury [`CDOQOP6U…XDHCZ`](https://stellar.expert/explorer/testnet/contract/CDOQOP6UKS5UPVL6Y4MJNQLSQVSIXKJQRMF2VTG2HO5GU3F5YXBXDHCZ) set to 5 minutes: server stopped, and after the silence the payer took back the 0.5 XLM it had paid, signing alone | [`22558290…3e8bc975`](https://stellar.expert/explorer/testnet/tx/22558290fcc37b060dafb37f7453f35e7ee11c0ce5107e028b5eaedb3e8bc975) |
-| The main treasury's operator heartbeat after the upgrade (payers there could reclaim only after 14 days of silence) | [`13801b01…0fd78909`](https://stellar.expert/explorer/testnet/tx/13801b01962896e7c28c9ddf6716db8f6cc1a0d16ed9a00c245e280a0fd78909) |
+| **Operator gone**, on a separate treasury [`CDOQOP6U…XDHCZ`](https://stellar.expert/explorer/testnet/contract/CDOQOP6UKS5UPVL6Y4MJNQLSQVSIXKJQRMF2VTG2HO5GU3F5YXBXDHCZ) set to 5 minutes of silence, server stopped. A prepaid tab of 0.5 XLM with 0.2 spent: the merchant collected the 0.2 with its own key | [`23c6d3e2…edff3f61`](https://stellar.expert/explorer/testnet/tx/23c6d3e27497fe654f8e04da63fdbe68259bd01eeec51fea79c8e722edff3f61) |
+| The tab's funder took back the unspent 0.3, signing alone | [`14ee9a78…2d83f684`](https://stellar.expert/explorer/testnet/tx/14ee9a783f6e82abc2b1a3998631b2f15491a264e1471a5068f9b31b2d83f684) |
+| A paid 0.3 XLM invoice: the payer's reclaim was refused by the contract, the merchant collected it | [`3b5940b3…576ce6ed`](https://stellar.expert/explorer/testnet/tx/3b5940b364908409f189d0d1e6d2e82d9f094e40c835dda76fc57688576ce6ed) |
+| A 0.25 XLM payment sent after the server had stopped ([`78cdfb69…870c9d24`](https://stellar.expert/explorer/testnet/tx/78cdfb69ac8397ce72e8b3a05eb1edde4298673412cf637e2d0774bd870c9d24)), noted by the watchtower | [`0b18730f…6cbc9f79`](https://stellar.expert/explorer/testnet/tx/0b18730fd6b0246d1dfdf95d3b58264e771acfc5d875c2ff99141c866cbc9f79) |
+| Its sender took it back after the silence; a second attempt was refused | [`59c5e038…904a1245`](https://stellar.expert/explorer/testnet/tx/59c5e03833f47b7ec20686ee22d896511afca0483aed67ad808f1777904a1245) |
+| An earlier version, same treasury: a payer took back a whole 0.5 XLM payment | [`22558290…3e8bc975`](https://stellar.expert/explorer/testnet/tx/22558290fcc37b060dafb37f7453f35e7ee11c0ce5107e028b5eaedb3e8bc975) |
+| Main treasury after the upgrade: a deposit to an unknown id returned with `give_back`, which also blocks any later note for it | [`5c0c80fc…8784f550`](https://stellar.expert/explorer/testnet/tx/5c0c80fc552b9fe7c6c1341f6954a81dd8e027d758903c20901edbf78784f550) |
 | **Example shop:** a $0.10 order paid as 0.868033 XLM; the shop released the licence key on the signed webhook | [`a75e36dd…ff3423f4`](https://stellar.expert/explorer/testnet/tx/a75e36ddc3adb9cd092e950f8a8983cc00f229a0974239202292217cff3423f4) |
 | Example shop: 0.5 XLM membership payment that opened the members-only page | [`64237c40…3b96eefb`](https://stellar.expert/explorer/testnet/tx/64237c402ea60dc49b912d430d26ef2e4f917f79dadfd339f1acdf9b3b96eefb) |
 
@@ -718,13 +744,15 @@ mainnet start-up checks, refund rules, payout splitting and rounding, and the po
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
-The 22 contract tests cover crediting (terms written once, a changed set of terms refused, the same deposit
+The 33 contract tests cover crediting (terms written once, a changed set of terms refused, the same deposit
 never counted twice, no credit beyond what the treasury holds), `settle` (recorded shares, remainder to the
 first recipient, never more than the invoice holds), `refund` (payers only, never more than they paid),
-`withdraw` limited to unallocated money, that only the operator or admin can call each, and `reclaim`: refused
-while the operator is alive, only the caller's own payment and only what the invoice still holds, the payer's
-signature required, closed again by any operator activity or a heartbeat, and never open on a treasury whose
-operator was never recorded. Both suites run on
+`withdraw` limited to unallocated money, that only the operator or admin can call each, and what happens when
+the operator goes silent: `reclaim` and `collect` refused while it is alive and closed again by any activity or
+heartbeat; recipients collecting exactly what was reported as earned and payers only the rest, whichever goes
+first; nothing owed twice after a payout or refund; records written before `earned` existed; watchtower notes
+(only the watchtower writes them, only the sender is paid, never from credited money, void once the operator
+dealt with the deposit, and no second return by an operator that comes back). Both suites run on
 every push in GitHub Actions (`.github/workflows/ci.yml`).
 
 ## Hosting
@@ -769,7 +797,9 @@ src/rates.ts     fiat prices and fiat → stroop conversion
 src/subscription.ts  subscription state worked out from deposits
 src/http/routes/subscriptions.ts  subscription API
 src/keepalive.ts  operator heartbeat, so a quiet service is not taken for a dead one
-scripts/reclaim.ts  for a payer: take your payment back from the contract when the operator is gone
+scripts/reclaim.ts  for a payer: take back what is yours from the contract when the operator is gone
+scripts/collect.ts  for a merchant: be paid what an invoice owes you when the operator is gone
+scripts/watchtower.ts  independent key that notes deposits the operator has not recorded
 src/derive.ts    invoice ids derived from a merchant's address key and order reference
 src/network.ts   network name, explorer links and asset contracts per network
 src/cost.ts      on-chain cost model behind `npm run compare:cost`

@@ -20,7 +20,7 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 
 1. **Create the operator account.** A new mainnet account that will deploy the treasury and sign its payouts
    and refunds. Fund it with about 30 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
-   testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 12.9 XLM for the first 90-day extension that keeps
+   testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 16.9 XLM for the first 90-day extension that keeps
    the contract alive (another falls due about every 60 days) (see the README,
    "What it costs"). Mainnet fees can differ.
 2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`.
@@ -54,11 +54,15 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 - **The operator key can pay out and refund, within the contract's rules.** The contract only pays the
   recipients recorded for an invoice, and refunds only to an address that paid it, but the key decides when.
   It also reports deposits to the contract. Treat it like a hot wallet key.
-- **Keep the service running.** If the operator sends nothing for `reclaim_after` (14 days by default),
-  payers can take back payments that have not been paid out yet. The server sends heartbeats by itself, so
-  this only matters after a long outage; pay out often and it matters even less. The admin can change the
-  period with `npx tsx scripts/treasury.ts reclaim-after <seconds>`.
-- **Budget for rent.** Keeping the contract alive cost 12.9 XLM per 90-day extension on testnet, on top of
+- **If the service stops, the contract takes over.** After `reclaim_after` of operator silence (14 days by
+  default) recipients can collect what their invoices owe them and payers can take back the rest, each with
+  their own key. The server sends heartbeats by itself, so this only opens after a long outage. The admin can
+  change the period with `npx tsx scripts/treasury.ts reclaim-after <seconds>`.
+- **Run a watchtower, on another machine, with its own key.** It is what lets someone who pays after the
+  service stopped get that payment back. Appoint the key with `npx tsx scripts/treasury.ts watchtower <G...>`,
+  then `npm run watchtower`. It is trusted not to invent deposits; it can never reach money credited to an
+  invoice.
+- **Budget for rent.** Keeping the contract alive cost 16.9 XLM for a 90-day extension on testnet, on top of
   the per-invoice fees.
 - **The admin can upgrade the contract.** Today the admin and the operator are the same account. Before
   holding meaningful sums, move the admin role to a multisig account.
