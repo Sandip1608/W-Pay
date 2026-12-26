@@ -15,6 +15,7 @@
     "agent:tab": "tsx scripts/agent-tab.ts",
     "agent:x402": "tsx scripts/agent-x402.ts",
     "store": "tsx examples/store/run.ts",
+    "compare:cost": "tsx scripts/compare-cost.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
