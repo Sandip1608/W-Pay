@@ -18,6 +18,29 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 | --- | --- |
 | <img src="docs/checkout.png" width="300" alt="Checkout page with QR code"> | <img src="docs/dashboard.png" width="560" alt="Merchant dashboard"> |
 
+## For judges
+
+| | |
+| --- | --- |
+| **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare: setup funds a testnet payer by itself. |
+| **Check it** | `npm run check` runs the typecheck, the linter and 64 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
+| **On chain** | Treasury contract [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [Live on testnet](#live-on-testnet) lists a transaction for every feature. |
+| **Built when** | The whole repository was written during the Full Orbit submission period; the first commit is dated 25 December 2026. There is no earlier codebase behind it. |
+| **What is not real** | [What is real, what is demo-only](#what-is-real-what-is-demo-only) says exactly which parts are testnet conveniences. |
+
+```mermaid
+flowchart LR
+  P[Payer wallet or agent] -- "transfer to W... address" --> T[(Treasury contract<br/>one C... address)]
+  T -- "transfer event with to_muxed_id" --> R[Stellar RPC]
+  R -- getEvents --> W[W-Pay poller]
+  W --> D[(SQLite<br/>invoices, payments)]
+  W -- "credit, settle, refund" --> T
+  W -- "signed webhook" --> M[Merchant server]
+  M -- "REST API or SDK" --> A[W-Pay API]
+  A --> D
+  T -- "payout, split or refund" --> O[Merchant, partners, payer]
+```
+
 ## Who it is for
 
 - **Online merchants and invoicing tools.** Create an invoice by API, send the customer a checkout link,
@@ -532,7 +555,8 @@ npm run demo:e2e    # real testnet round trip
 `npm test` covers `W...` encode/decode and validation, amount parsing, contract-id derivation, webhook HMAC,
 the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
 public checkout, QR, the 402 flow, the x402 challenge and what it refuses, deposit addresses, payment links,
-the whole life of a prepaid tab, merchant refunds, per-merchant webhook secrets, rate limiting), the SDK
+the whole life of a prepaid tab, merchant refunds, per-merchant webhook secrets, rate limiting, security
+headers, the health check, rate limits behind a trusted proxy), the SDK
 against a running server, the
 wallet-payment relay (what it accepts and the six shapes it
 refuses), fiat-to-stroop conversion, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
@@ -544,6 +568,12 @@ never counted twice, no credit beyond what the treasury holds), `settle` (record
 first recipient, never more than the invoice holds), `refund` (payers only, never more than they paid),
 `withdraw` limited to unallocated money, and that only the operator or admin can call each. Both suites run on
 every push in GitHub Actions (`.github/workflows/ci.yml`).
+
+## Hosting
+
+`docker compose up --build` runs the service in a container; [`docs/DEPLOY.md`](docs/DEPLOY.md) covers
+the settings a public host needs and includes a Render blueprint. `GET /healthz` reports liveness and the
+poller's position.
 
 ## Configuration
 
@@ -565,6 +595,8 @@ src/refund.ts    refunds back to the payer (automatic and on request)
 src/book.ts      reports deposits to the treasury contract, so its rules apply to them
 src/x402.ts      standard x402 (v2, exact, Stellar) for the pay-per-request endpoint
 src/http/rate-limit.ts  per-client limit for the endpoints that need no key
+src/http/security.ts    response headers: content security policy, no framing, no sniffing
+Dockerfile, docker-compose.yml, render.yaml   container image and hosting (docs/DEPLOY.md)
 sdk/index.ts     TypeScript client: invoices, refunds, tabs, webhook verification (one file, no dependencies)
 examples/quickstart.ts  taking a payment with the SDK
 src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer, wallet-signed payment build/inspect/relay
