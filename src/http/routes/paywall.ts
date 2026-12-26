@@ -3,7 +3,7 @@ import type { Request, Router } from "express";
 import type { InvoiceRow } from "../../db";
 import { encodeWAddress, fromStroops, toStroops } from "../../stellar";
 import { createX402, PAYMENT_REQUIRED_HEADER, PAYMENT_RESPONSE_HEADER, PAYMENT_SIGNATURE_HEADER, X402Error } from "../../x402";
-import { type AppContext, EXPLORER_TX, hashKey } from "../context";
+import { type AppContext, hashKey } from "../context";
 import { ApiError } from "../errors";
 
 /**
@@ -14,6 +14,7 @@ import { ApiError } from "../errors";
  * Every request is its own invoice, so payment and request are tied together by the address alone.
  */
 export const paywallRoutes = (app: Router, ctx: AppContext): void => {
+  const EXPLORER_TX = ctx.explorerTx;
   const { config, db, poller, limit, assetCode, isExpired, paywallMerchant } = ctx;
 
   const PAYWALL_RESOURCE = "premium";

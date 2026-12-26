@@ -61,7 +61,7 @@
 </head>
 <body>
 <main>
-  <div class="brand"><b>W</b>-Pay · Stellar testnet</div>
+  <div class="brand"><b>W</b>-Pay · Stellar <span id="net">testnet</span></div>
   <div class="card" id="card"><div class="note">Loading invoice…</div></div>
 </main>
 <script src="/vendor/freighter-api.js"></script>
@@ -86,7 +86,7 @@ let last = "";
 
 const payTest = async () => {
   paying = true;
-  message = { text: "Submitting a real testnet transfer…", kind: "" };
+  message = { text: "Submitting a real transfer from the test wallet…", kind: "" };
   last = ""; refresh();
   try {
     const tx = await api(`/api/invoices/${id}/pay-test`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(openKind ? { amount: openAmount } : {}) });
@@ -155,6 +155,7 @@ const render = (inv) => {
   const walletBtn = el("button", { type: "button", disabled: paying, textContent: paying ? "Working…" : "Pay with your wallet" });
   walletBtn.addEventListener("click", payWallet);
   const buttons = el("div", { className: "row" }, walletBtn, copy);
+  document.getElementById("net").textContent = inv.network || "testnet";
   if (inv.testPayAvailable && !closed) {
     const b = el("button", { className: "ghost", type: "button", disabled: paying, textContent: openKind ? "Demo: send it from the test wallet" : `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
     b.addEventListener("click", payTest);

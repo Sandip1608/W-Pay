@@ -46,7 +46,7 @@
 </head>
 <body>
 <main>
-  <div class="brand"><b>W</b>-Pay · Stellar testnet</div>
+  <div class="brand"><b>W</b>-Pay · Stellar <span id="net">testnet</span></div>
   <div class="card" id="card"><div class="muted">Loading subscription…</div></div>
 </main>
 <script>
@@ -134,7 +134,7 @@ const load = async () => {
   } catch { /* offline for a moment: keep what is shown and try again */ }
 };
 
-fetch("/api/config").then((r) => r.json()).then((c) => { demoPayer = Boolean(c.demoPayer); }).catch(() => {}).finally(() => {
+fetch("/api/config").then((r) => r.json()).then((c) => { demoPayer = Boolean(c.demoPayer); document.getElementById("net").textContent = c.networkName; }).catch(() => {}).finally(() => {
   load();
   setInterval(load, 3000);
 });

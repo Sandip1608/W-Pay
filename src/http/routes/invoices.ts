@@ -2,12 +2,13 @@ import type { Router } from "express";
 import { FROM_INVOICE, invoiceRefundStroops } from "../../refund";
 import { SettlementError, settledStroops } from "../../settlement";
 import { fromStroops } from "../../stellar";
-import { type AppContext, EXPLORER_TX } from "../context";
+import type { AppContext } from "../context";
 import { ApiError, parse } from "../errors";
 import { createInvoiceSchema, limitSchema, refundSchema } from "../schemas";
 
 /** Merchant-scoped endpoints: every one resolves the merchant from its API key first. */
 export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
+  const EXPLORER_TX = ctx.explorerTx;
   const { config, db, settler, refunder, assetCode, auth, ownInvoice, invoiceDto, invoiceDtos, toRefundDto, resolveAsset, createInvoice } =
     ctx;
 

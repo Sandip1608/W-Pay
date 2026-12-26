@@ -7,11 +7,17 @@ import { createMerchantSchema } from "../schemas";
 
 /** Merchant signup and identity. */
 export const merchantsRoutes = (app: Router, ctx: AppContext): void => {
-  const { db, auth, toMerchantDto, limit } = ctx;
+  const { db, auth, toMerchantDto, limit, config } = ctx;
 
-  // Open signup: fine for a testnet demo, gate it in production. The API key is returned once.
+  // Signup is open unless SIGNUP_TOKEN is set (required on mainnet). The API key is returned once.
   app.post("/api/merchants", (req, res) => {
     limit.check(req, res, "signup");
+    if (config.SIGNUP_TOKEN) {
+      const given = Buffer.from(req.header("x-signup-token") ?? "");
+      const wanted = Buffer.from(config.SIGNUP_TOKEN);
+      if (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted))
+        throw new ApiError(403, "SIGNUP_CLOSED", "signup on this server needs an invitation (send `X-Signup-Token`)");
+    }
     const body = parse(createMerchantSchema, req.body);
     const id = crypto.randomUUID();
     const apiKey = `wpay_${crypto.randomBytes(24).toString("base64url")}`;

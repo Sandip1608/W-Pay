@@ -1,10 +1,11 @@
 import express, { type Request, type Response, type Router } from "express";
 import { log } from "../../config";
 import { verifySignature } from "../../webhook";
-import { type AppContext, EXPLORER_TX } from "../context";
+import type { AppContext } from "../context";
 
 /** Service metadata and the demo webhook receiver. */
 export const systemRoutes = (app: Router, ctx: AppContext): void => {
+  const EXPLORER_TX = ctx.explorerTx;
   const { config, poller, settler, refunder, webhooks, assets, payerPublicKey } = ctx;
 
   // Liveness for hosting platforms and uptime checks. No secrets, no database or network work.
@@ -36,6 +37,8 @@ export const systemRoutes = (app: Router, ctx: AppContext): void => {
   app.get("/api/config", (_req, res) => {
     res.json({
       network: config.STELLAR_NETWORK_PASSPHRASE,
+      networkName: ctx.network,
+      signupOpen: !config.SIGNUP_TOKEN,
       rpcUrl: config.STELLAR_RPC_URL,
       treasuryContractId: config.TREASURY_CONTRACT_ID,
       demoAssetContractId: config.DEMO_ASSET_CONTRACT_ID,

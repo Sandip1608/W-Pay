@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
+import { nativeAssetContract, networkName, usdcAssetContract } from "./network";
 
 const contractId = z.string().refine((v) => StrKey.isValidContract(v), "must be a valid C... contract strkey");
 
@@ -8,18 +9,22 @@ const envSchema = z.object({
   STELLAR_RPC_URL: z.url().default("https://soroban-testnet.stellar.org"),
   STELLAR_NETWORK_PASSPHRASE: z.string().min(1).default("Test SDF Network ; September 2015"),
   TREASURY_CONTRACT_ID: contractId,
-  DEMO_ASSET_CONTRACT_ID: contractId.default("CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"),
+  // Stellar Asset Contract of native XLM. Left empty it is worked out for the configured network.
+  DEMO_ASSET_CONTRACT_ID: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || StrKey.isValidContract(v), "must be a valid C... contract strkey"),
   DEMO_PAYER_SECRET: z
     .string()
     .optional()
     .transform((v) => (v ? v : undefined))
     .refine((v) => v === undefined || StrKey.isValidEd25519SecretSeed(v), "must be a valid S... secret seed"),
-  // Testnet USDC (Circle test issuer) Stellar Asset Contract. Set to "" to hide USDC.
+  // Circle USDC's Stellar Asset Contract. Left unset it is worked out for the network; "" hides USDC.
   USDC_CONTRACT_ID: z
     .string()
-    .default("CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")
-    .transform((v) => (v ? v : undefined))
-    .refine((v) => v === undefined || StrKey.isValidContract(v), "must be a valid C... contract strkey"),
+    .optional()
+    .refine((v) => v === undefined || v === "" || StrKey.isValidContract(v), "must be a valid C... contract strkey"),
   // Key that is the treasury contract's admin. Defaults to DEMO_PAYER_SECRET (the demo deploys with it).
   TREASURY_ADMIN_SECRET: z
     .string()
@@ -68,6 +73,11 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // When set, POST /api/merchants needs this value in the `X-Signup-Token` header. Unset = open signup.
+  SIGNUP_TOKEN: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined)),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),
@@ -75,7 +85,25 @@ const envSchema = z.object({
   POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(5000),
 });
 
-export type Config = z.infer<typeof envSchema>;
+type Env = z.infer<typeof envSchema>;
+export type Config = Omit<Env, "DEMO_ASSET_CONTRACT_ID" | "USDC_CONTRACT_ID"> & {
+  DEMO_ASSET_CONTRACT_ID: string;
+  USDC_CONTRACT_ID: string | undefined;
+};
+
+/** What must hold before the service may touch real money. Returns the problems found. */
+export const mainnetProblems = (env: Env): string[] => {
+  if (networkName(env.STELLAR_NETWORK_PASSPHRASE) !== "mainnet") return [];
+  const problems: string[] = [];
+  if (env.DEMO_PAYER_SECRET)
+    problems.push(
+      "DEMO_PAYER_SECRET: the test wallet is a testnet convenience and would let any visitor spend it; unset it and use TREASURY_ADMIN_SECRET",
+    );
+  if (env.WEBHOOK_SECRET === "dev-secret") problems.push("WEBHOOK_SECRET: still the development default");
+  if (!env.SIGNUP_TOKEN) problems.push("SIGNUP_TOKEN: signup would be open to anyone; set a token");
+  if (/testnet/i.test(env.STELLAR_RPC_URL)) problems.push("STELLAR_RPC_URL: points at a testnet RPC");
+  return problems;
+};
 
 export const loadConfig = (overrides: Partial<Record<keyof Config, string>> = {}): Config => {
   const parsed = envSchema.safeParse({ ...process.env, ...overrides });
@@ -83,7 +111,17 @@ export const loadConfig = (overrides: Partial<Record<keyof Config, string>> = {}
     const lines = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment:\n${lines}\nRun \`npm run setup\` to generate a working .env.`);
   }
-  return parsed.data;
+  const env = parsed.data;
+  const problems = mainnetProblems(env);
+  if (problems.length > 0)
+    throw new Error(`Refusing to start on mainnet:\n${problems.map((p) => `  ${p}`).join("\n")}\nSee docs/MAINNET.md.`);
+  const passphrase = env.STELLAR_NETWORK_PASSPHRASE;
+  return {
+    ...env,
+    DEMO_ASSET_CONTRACT_ID: env.DEMO_ASSET_CONTRACT_ID ?? nativeAssetContract(passphrase),
+    // Unset: the network's Circle USDC. Empty string: no USDC.
+    USDC_CONTRACT_ID: env.USDC_CONTRACT_ID === undefined ? usdcAssetContract(passphrase) : env.USDC_CONTRACT_ID || undefined,
+  };
 };
 
 export const log = (level: "info" | "warn" | "error", msg: string, ctx: Record<string, unknown> = {}): void => {

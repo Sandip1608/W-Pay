@@ -6,7 +6,7 @@
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
  *   tsx scripts/treasury.ts withdraw <amount> [to]   move money NOT credited to any invoice (default: to the demo payer)
  *
- * The deployer and admin are the DEMO_PAYER_SECRET account. The deploy uses salt
+ * The deployer and admin are the TREASURY_ADMIN_SECRET account (on testnet: DEMO_PAYER_SECRET). The deploy uses salt
  * sha256("w-pay-treasury-v2"), so the contract lands on the address `npm run setup` derived.
  * Build the wasm first: (cd contracts/treasury && stellar contract build)
  */
@@ -34,8 +34,9 @@ const WASM = path.join(root, "contracts/treasury/target/wasm32v1-none/release/w_
 const SALT = hash(Buffer.from("w-pay-treasury-v2"));
 
 const config = loadConfig();
-if (!config.DEMO_PAYER_SECRET) throw new Error("DEMO_PAYER_SECRET is not set. Run `npm run setup` first.");
-const admin = Keypair.fromSecret(config.DEMO_PAYER_SECRET);
+const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
+if (!adminSecret) throw new Error("Set TREASURY_ADMIN_SECRET (or, on testnet, run `npm run setup` for a DEMO_PAYER_SECRET).");
+const admin = Keypair.fromSecret(adminSecret);
 const server = new rpc.Server(config.STELLAR_RPC_URL, { timeout: 20_000 });
 const treasury = config.TREASURY_CONTRACT_ID;
 

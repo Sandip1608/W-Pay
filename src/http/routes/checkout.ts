@@ -12,7 +12,7 @@ import {
   submitSacTransfer,
   submitSignedXdr,
 } from "../../stellar";
-import { type AppContext, EXPLORER_TX } from "../context";
+import type { AppContext } from "../context";
 import { ApiError, parse } from "../errors";
 import { buildPaymentSchema, payTestSchema, submitPaymentSchema } from "../schemas";
 
@@ -21,6 +21,7 @@ import { buildPaymentSchema, payTestSchema, submitPaymentSchema } from "../schem
  * and nothing about the merchant beyond its name is exposed.
  */
 export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
+  const EXPLORER_TX = ctx.explorerTx;
   const { config, db, refunder, limit, payerPublicKey, invoiceDto, isExpired } = ctx;
 
   const publicInvoice = (id: string | undefined): InvoiceRow => {
@@ -68,6 +69,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
       payments: dto.payments,
       testPayAvailable: payerPublicKey !== null,
       explorerTxBase: EXPLORER_TX,
+      network: ctx.network,
     });
   });
 

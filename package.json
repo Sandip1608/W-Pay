@@ -17,6 +17,7 @@
     "store": "tsx examples/store/run.ts",
     "compare:cost": "tsx scripts/compare-cost.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
+    "treasury:address": "tsx scripts/treasury-address.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",

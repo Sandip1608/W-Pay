@@ -5,6 +5,7 @@ import { createBook } from "../book";
 import { type Config, log } from "../config";
 import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
 import { derivedMuxedId } from "../derive";
+import { explorerTxBase, networkName } from "../network";
 import { createPoller } from "../poller";
 import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
 import { createRefunder, invoiceRefundStroops } from "../refund";
@@ -14,8 +15,6 @@ import { createWebhookDispatcher } from "../webhook";
 import { ApiError } from "./errors";
 import { createRateLimit } from "./rate-limit";
 
-export const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx/";
-
 /** API keys are compared and stored by SHA-256 only. */
 export const hashKey = (apiKey: string): string => crypto.createHash("sha256").update(apiKey).digest("hex");
 
@@ -24,6 +23,8 @@ export const hashKey = (apiKey: string): string => crypto.createHash("sha256").u
  * API responses and resolve the calling merchant. Built once per app.
  */
 export const createContext = (config: Config) => {
+  const EXPLORER_TX = explorerTxBase(config.STELLAR_NETWORK_PASSPHRASE);
+  const network = networkName(config.STELLAR_NETWORK_PASSPHRASE);
   const db = openDb(config.DB_PATH);
   const webhooks = createWebhookDispatcher(db, config.WEBHOOK_SECRET);
   const book = createBook(db, config);
@@ -286,6 +287,8 @@ export const createContext = (config: Config) => {
   };
 
   return {
+    explorerTx: EXPLORER_TX,
+    network,
     rates,
     limit,
     book,
