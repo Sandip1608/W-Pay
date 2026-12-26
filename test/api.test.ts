@@ -73,6 +73,17 @@ test("healthz answers without a key and is never cached", async () => {
   assert.ok(body.poller && typeof body.poller === "object");
 });
 
+test("pages and API responses carry the security headers, and the checkout page cannot be framed", async () => {
+  for (const url of ["/", "/pay/anything", "/api/config", "/api/nope"]) {
+    const res = await fetch(base + url);
+    await res.arrayBuffer();
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", url);
+    assert.equal(res.headers.get("x-frame-options"), "DENY", url);
+    assert.equal(res.headers.get("x-powered-by"), null, url);
+    assert.match(res.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/, url);
+  }
+});
+
 test("merchant signup returns an API key once and stores only its hash", async () => {
   const m = await signup("Shop A");
   assert.match(m.apiKey, /^wpay_[A-Za-z0-9_-]{32}$/);

@@ -11,6 +11,7 @@ import { invoicesRoutes } from "./http/routes/invoices";
 import { merchantsRoutes } from "./http/routes/merchants";
 import { paywallRoutes } from "./http/routes/paywall";
 import { systemRoutes } from "./http/routes/system";
+import { securityHeaders } from "./http/security";
 
 export const createApp = (config: Config) => {
   const ctx = createContext(config);
@@ -18,6 +19,7 @@ export const createApp = (config: Config) => {
 
   const app = express();
   app.disable("x-powered-by");
+  app.use(securityHeaders);
 
   // Order matters: the demo webhook reads the raw body, so `system` installs the JSON parser itself.
   systemRoutes(app, ctx);
