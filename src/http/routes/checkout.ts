@@ -8,6 +8,7 @@ import {
   fromStroops,
   inspectTransferXdr,
   readTreasuryInvoice,
+  readTreasurySafety,
   StellarError,
   submitSacTransfer,
   submitSignedXdr,
@@ -78,12 +79,12 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
   app.get("/api/public/invoices/:id/onchain", async (req, res) => {
     const invoice = publicInvoice(req.params.id);
     try {
-      const record = await readTreasuryInvoice({
+      const net = {
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
         treasuryContractId: config.TREASURY_CONTRACT_ID,
-        muxedId: invoice.muxed_id,
-      });
+      };
+      const [record, safety] = await Promise.all([readTreasuryInvoice({ ...net, muxedId: invoice.muxed_id }), readTreasurySafety(net)]);
       res.json({
         treasuryContractId: config.TREASURY_CONTRACT_ID,
         muxedId: invoice.muxed_id,
@@ -98,6 +99,15 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
               locked: fromStroops(record.credited - record.paidOut - record.refunded),
             }
           : {}),
+        // The payers' way out if this service disappears: after this much silence from the
+        // operator, each payer can call the contract's `reclaim` with their own key.
+        payerReclaim: safety
+          ? {
+              operatorLastSeen: safety.lastSeen ? new Date(safety.lastSeen * 1000).toISOString() : null,
+              afterSilenceSeconds: safety.reclaimAfter,
+              openFrom: safety.lastSeen ? new Date((safety.lastSeen + safety.reclaimAfter) * 1000).toISOString() : null,
+            }
+          : null,
       });
     } catch (err) {
       if (err instanceof StellarError) throw new ApiError(502, err.code, err.message, err.details);

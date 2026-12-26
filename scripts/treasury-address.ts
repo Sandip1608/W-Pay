@@ -14,4 +14,4 @@ if (!admin || !StrKey.isValidEd25519PublicKey(admin) || !["testnet", "mainnet"].
   process.exit(1);
 }
 const passphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
-console.log(deriveContractId(admin, hash(Buffer.from("w-pay-treasury-v2")), passphrase));
+console.log(deriveContractId(admin, hash(Buffer.from(process.env.TREASURY_SALT ?? "w-pay-treasury-v2")), passphrase));

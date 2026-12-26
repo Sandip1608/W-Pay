@@ -339,6 +339,74 @@ export const readTreasuryInvoice = async (
   };
 };
 
+/** A read-only contract call: simulated, so it needs no key and costs nothing. */
+const simulateView = async (p: NetworkParams & { treasuryContractId: string }, method: string): Promise<unknown> => {
+  const server = new rpc.Server(p.rpcUrl, { timeout: 20_000, allowHttp: p.rpcUrl.startsWith("http://") });
+  const source = new Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
+  const tx = new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase: p.networkPassphrase })
+    .addOperation(new Contract(p.treasuryContractId).call(method))
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    throw new StellarError(
+      "SIMULATION_FAILED",
+      `could not read ${method} from the treasury contract`,
+      "error" in sim ? sim.error : undefined,
+    );
+  }
+  return scValToNative(sim.result.retval);
+};
+
+export interface TreasurySafety {
+  /** Unix time of the operator's last recorded sign of life; 0 when there has been none. */
+  lastSeen: number;
+  /** Seconds of operator silence after which payers may reclaim their own payments. */
+  reclaimAfter: number;
+}
+
+/**
+ * The payers' escape hatch as the contract reports it. Undefined for a treasury deployed before
+ * the hatch existed (the call does not exist there).
+ */
+export const readTreasurySafety = async (p: NetworkParams & { treasuryContractId: string }): Promise<TreasurySafety | undefined> => {
+  try {
+    const [lastSeen, reclaimAfter] = await Promise.all([simulateView(p, "last_seen"), simulateView(p, "reclaim_after")]);
+    return { lastSeen: Number(lastSeen), reclaimAfter: Number(reclaimAfter) };
+  } catch (err) {
+    if (err instanceof StellarError && err.code === "SIMULATION_FAILED") return undefined;
+    throw err;
+  }
+};
+
+/** Treasury `heartbeat()`: the operator's sign of life when it has nothing else to do. */
+export const submitTreasuryHeartbeat = (p: TreasuryParams): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call("heartbeat"),
+    "treasury heartbeat (is this key the treasury's operator?)",
+  );
+
+/**
+ * Treasury `reclaim(id, payer)`, signed by the payer and nobody else: takes back what that payer
+ * paid into the invoice and the invoice still holds. The contract allows it only after the
+ * operator has been silent for `reclaimAfter` seconds.
+ */
+export const submitTreasuryReclaim = (
+  p: NetworkParams & { treasuryContractId: string; payerSecret: string; muxedId: string },
+): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.payerSecret,
+    new Contract(p.treasuryContractId).call(
+      "reclaim",
+      u64(p.muxedId),
+      new Address(Keypair.fromSecret(p.payerSecret).publicKey()).toScVal(),
+    ),
+    "treasury reclaim (has the operator been silent long enough, and did this account pay this invoice?)",
+  );
+
 /* ───────────────────────── payments signed by the payer's own wallet ───────────────────────── */
 
 /**

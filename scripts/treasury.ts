@@ -4,6 +4,9 @@
  *   tsx scripts/treasury.ts deploy              upload wasm + deploy at TREASURY_CONTRACT_ID (idempotent)
  *   tsx scripts/treasury.ts upgrade             upload the built wasm and switch the deployed treasury to it (admin)
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
+ *   tsx scripts/treasury.ts heartbeat           record that the operator is alive
+ *   tsx scripts/treasury.ts reclaim-after <s>   seconds of operator silence after which payers may reclaim (admin)
+ *   tsx scripts/treasury.ts safety              when the operator was last seen and when payers could reclaim
  *   tsx scripts/treasury.ts withdraw <amount> [to]   move money NOT credited to any invoice (default: to the demo payer)
  *
  * The deployer and admin are the TREASURY_ADMIN_SECRET account (on testnet: DEMO_PAYER_SECRET). The deploy uses salt
@@ -31,7 +34,8 @@ import { deriveContractId, fromStroops, toStroops } from "../src/stellar";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WASM = path.join(root, "contracts/treasury/target/wasm32v1-none/release/w_pay_treasury.wasm");
-const SALT = hash(Buffer.from("w-pay-treasury-v2"));
+// TREASURY_SALT deploys a second, separate treasury from the same key (used to try changes out).
+const SALT = hash(Buffer.from(process.env.TREASURY_SALT ?? "w-pay-treasury-v2"));
 
 const config = loadConfig();
 const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
@@ -123,6 +127,23 @@ if (cmd === "deploy") {
   console.log(
     `   balance ${fromStroops(await balance())}, credited to invoices ${fromStroops((await view("allocated", asset)) as bigint)}`,
   );
+} else if (cmd === "heartbeat") {
+  console.log("▸ heartbeat");
+  await submit(new Contract(treasury).call("heartbeat"));
+  console.log(`✓ operator last seen ${new Date(Number(await view("last_seen")) * 1000).toISOString()}`);
+} else if (cmd === "reclaim-after") {
+  const seconds = Number(rest[0]);
+  if (!Number.isInteger(seconds)) throw new Error("usage: treasury.ts reclaim-after <seconds>");
+  console.log(`▸ payers may reclaim after ${seconds} s of operator silence`);
+  await submit(new Contract(treasury).call("set_reclaim_after", nativeToScVal(BigInt(seconds), { type: "u64" })));
+  console.log(`✓ reclaim_after = ${String(await view("reclaim_after"))} s`);
+} else if (cmd === "safety") {
+  const lastSeen = Number(await view("last_seen"));
+  const after = Number(await view("reclaim_after"));
+  console.log(`operator last seen: ${lastSeen ? new Date(lastSeen * 1000).toISOString() : "never recorded"}`);
+  console.log(
+    `payers may reclaim after ${after} s of silence${lastSeen ? ` (from ${new Date((lastSeen + after) * 1000).toISOString()})` : ""}`,
+  );
 } else if (cmd === "balance") {
   const asset = new Address(config.DEMO_ASSET_CONTRACT_ID).toScVal();
   console.log(`${fromStroops(await balance())} (credited to invoices: ${fromStroops((await view("allocated", asset)) as bigint)})`);
@@ -143,6 +164,8 @@ if (cmd === "deploy") {
   console.log(`✓ treasury balance ${fromStroops(before)} -> ${fromStroops(after)}`);
   if (before - after !== amount) throw new Error("balance delta does not equal the withdrawn amount");
 } else {
-  console.error("usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to]");
+  console.error(
+    "usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | safety",
+  );
   process.exit(1);
 }
