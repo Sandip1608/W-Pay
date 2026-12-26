@@ -130,6 +130,102 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
   let timer: NodeJS.Timeout | undefined;
   let ticking: Promise<void> | undefined;
 
+  interface Deposit {
+    eventId: string;
+    txHash: string;
+    ledger: number;
+    from: string;
+    amount: bigint;
+  }
+
+  /**
+   * Credits one deposit to its invoice: totals, status, the on-chain record and the webhook. Runs
+   * inside the caller's transaction. Used when a payment arrives, and when a merchant registers a
+   * derived address that was paid before the server knew it.
+   */
+  const creditDeposit = (result: AppliedEvent, invoice: InvoiceRow, dep: Deposit): void => {
+    // Deposit addresses and tabs have no expected amount: every deposit is credited in full.
+    const open = invoice.kind !== "invoice";
+    db.insertCredit(dep.eventId, invoice.id);
+    result.creditEventId = dep.eventId;
+    const received = BigInt(invoice.received_amount) + dep.amount;
+    const next = open ? "PAID" : computeStatus(received, BigInt(invoice.expected_amount));
+    db.updateInvoice(invoice.id, received.toString(), next);
+    // Unused tab balance goes back to whoever funded it first, unless the opener named an address.
+    if (invoice.kind === "tab" && isValidPayoutAddress(dep.from)) db.setTabRefundAddress(invoice.id, dep.from);
+    log("info", "payment reconciled", {
+      invoiceId: invoice.id,
+      orderRef: invoice.order_ref,
+      from: invoice.status,
+      to: next,
+      txHash: dep.txHash,
+      toMuxedId: invoice.muxed_id,
+    });
+
+    // A deposit address reports every deposit; an invoice reports changes of status.
+    const notify = invoice.kind === "deposit" || next !== invoice.status;
+    if (notify) result.statusChange = { invoiceId: invoice.id, status: next };
+    // A subscription's deposit also says where the subscription stands after it.
+    const plan = invoice.kind === "deposit" ? db.getSubscription(invoice.id) : undefined;
+    const subscription = plan
+      ? subscriptionState(
+          db.eventsForInvoices([invoice.id]).map((e) => ({ at: e.ledger_closed_at, amount: BigInt(e.amount) })),
+          BigInt(plan.price),
+          plan.period_seconds,
+          new Date(),
+        )
+      : undefined;
+    if (notify && invoice.webhook_url) {
+      result.deliveryIds.push(
+        webhooks.enqueue(invoice.id, invoice.webhook_url, {
+          type: subscription ? "subscription.paid" : invoice.kind === "deposit" ? "deposit.received" : "invoice.status_changed",
+          ...(subscription
+            ? {
+                subscription: {
+                  status: subscription.status,
+                  active: subscription.active,
+                  paidThrough: subscription.paidThrough,
+                  periodsPaid: subscription.periodsPaid,
+                  credit: fromStroops(subscription.credit),
+                  dueForNextPeriod: fromStroops(subscription.dueForNextPeriod),
+                },
+              }
+            : {}),
+          createdAt: new Date().toISOString(),
+          invoice: {
+            id: invoice.id,
+            kind: invoice.kind,
+            orderRef: invoice.order_ref,
+            status: next,
+            previousStatus: invoice.status,
+            assetContractId: invoice.asset_contract_id,
+            expectedAmount: fromStroops(invoice.expected_amount),
+            receivedAmount: fromStroops(received),
+            muxedId: invoice.muxed_id,
+            wAddress: invoice.w_address,
+          },
+          payment: {
+            eventId: dep.eventId,
+            txHash: dep.txHash,
+            ledger: dep.ledger,
+            from: dep.from,
+            amount: fromStroops(dep.amount),
+          },
+        }),
+      );
+    }
+  };
+
+  /** Starts what a committed deposit asked for. */
+  const afterCommit = (outcome: AppliedEvent): void => {
+    for (const id of outcome.deliveryIds) webhooks.dispatch(id);
+    // The on-chain credit goes first: payouts and refunds of this money wait for it.
+    if (outcome.creditEventId !== undefined) hooks.onCredited?.(outcome.creditEventId);
+    // Refund first: its reservation is already committed, so a payout triggered below cannot spend it.
+    if (outcome.refundId !== undefined) hooks.onRefundQueued?.(outcome.refundId);
+    if (outcome.statusChange) hooks.onStatusChange?.(outcome.statusChange.invoiceId, outcome.statusChange.status);
+  };
+
   const applyEvent = (event: rpc.Api.EventResponse): void => {
     const assetContractId = event.contractId?.contractId();
     const decoded = decodeTransferEvent(event, treasury);
@@ -199,83 +295,17 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
         return result;
       }
 
-      db.insertCredit(event.id, invoice.id);
-      result.creditEventId = event.id;
-      const received = BigInt(invoice.received_amount) + decoded.amount;
-      const next = open ? "PAID" : computeStatus(received, BigInt(invoice.expected_amount));
-      db.updateInvoice(invoice.id, received.toString(), next);
-      // Unused tab balance goes back to whoever funded it first, unless the opener named an address.
-      if (invoice.kind === "tab" && isValidPayoutAddress(decoded.from)) db.setTabRefundAddress(invoice.id, decoded.from);
-      log("info", "payment reconciled", {
-        invoiceId: invoice.id,
-        orderRef: invoice.order_ref,
-        from: invoice.status,
-        to: next,
+      creditDeposit(result, invoice, {
+        eventId: event.id,
         txHash: event.txHash,
-        toMuxedId: invoice.muxed_id,
+        ledger: event.ledger,
+        from: decoded.from,
+        amount: decoded.amount,
       });
-
-      // A deposit address reports every deposit; an invoice reports changes of status.
-      const notify = invoice.kind === "deposit" || next !== invoice.status;
-      if (notify) result.statusChange = { invoiceId: invoice.id, status: next };
-      // A subscription's deposit also says where the subscription stands after it.
-      const plan = invoice.kind === "deposit" ? db.getSubscription(invoice.id) : undefined;
-      const subscription = plan
-        ? subscriptionState(
-            db.eventsForInvoices([invoice.id]).map((e) => ({ at: e.ledger_closed_at, amount: BigInt(e.amount) })),
-            BigInt(plan.price),
-            plan.period_seconds,
-            new Date(),
-          )
-        : undefined;
-      if (notify && invoice.webhook_url) {
-        result.deliveryIds.push(
-          webhooks.enqueue(invoice.id, invoice.webhook_url, {
-            type: subscription ? "subscription.paid" : invoice.kind === "deposit" ? "deposit.received" : "invoice.status_changed",
-            ...(subscription
-              ? {
-                  subscription: {
-                    status: subscription.status,
-                    active: subscription.active,
-                    paidThrough: subscription.paidThrough,
-                    periodsPaid: subscription.periodsPaid,
-                    credit: fromStroops(subscription.credit),
-                    dueForNextPeriod: fromStroops(subscription.dueForNextPeriod),
-                  },
-                }
-              : {}),
-            createdAt: new Date().toISOString(),
-            invoice: {
-              id: invoice.id,
-              kind: invoice.kind,
-              orderRef: invoice.order_ref,
-              status: next,
-              previousStatus: invoice.status,
-              assetContractId: invoice.asset_contract_id,
-              expectedAmount: fromStroops(invoice.expected_amount),
-              receivedAmount: fromStroops(received),
-              muxedId: invoice.muxed_id,
-              wAddress: invoice.w_address,
-            },
-            payment: {
-              eventId: event.id,
-              txHash: event.txHash,
-              ledger: event.ledger,
-              from: decoded.from,
-              amount: fromStroops(decoded.amount),
-            },
-          }),
-        );
-      }
       return result;
     });
 
-    for (const id of outcome.deliveryIds) webhooks.dispatch(id);
-    // The on-chain credit goes first: payouts and refunds of this money wait for it.
-    if (outcome.creditEventId !== undefined) hooks.onCredited?.(outcome.creditEventId);
-    // Refund first: its reservation is already committed, so a payout triggered below cannot spend it.
-    if (outcome.refundId !== undefined) hooks.onRefundQueued?.(outcome.refundId);
-    if (outcome.statusChange) hooks.onStatusChange?.(outcome.statusChange.invoiceId, outcome.statusChange.status);
+    afterCommit(outcome);
   };
 
   const tick = async (): Promise<void> => {
