@@ -34,6 +34,7 @@ const refund = (amount: string, reason: RefundRow["reason"], status: RefundRow["
   tx_hash: null,
   error: null,
   attempted_at: null,
+  hold_until: null,
   created_at: "",
   updated_at: "",
 });

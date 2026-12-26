@@ -96,6 +96,8 @@ export interface RefundRow {
   error: string | null;
   /** Set just before the transaction is submitted; NULL means it is safe to (re)submit. */
   attempted_at: string | null;
+  /** Not to be sent before this time: the deposit may still be claimed by a derived address. */
+  hold_until: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -338,6 +340,8 @@ export const openDb = (dbPath: string) => {
   if (!invoiceCols.some((c) => c.name === "terms")) sql.exec("ALTER TABLE invoices ADD COLUMN terms TEXT");
   const merchantCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('merchants')").all();
   if (!merchantCols.some((c) => c.name === "webhook_secret")) sql.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
+  const refundCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('refunds')").all();
+  if (!refundCols.some((c) => c.name === "hold_until")) sql.exec("ALTER TABLE refunds ADD COLUMN hold_until TEXT");
   if (!merchantCols.some((c) => c.name === "address_key")) sql.exec("ALTER TABLE merchants ADD COLUMN address_key TEXT");
   // Refunds asked for by a merchant are not tied to one deposit: older databases required one.
   const refundEvent = sql
@@ -406,8 +410,22 @@ export const openDb = (dbPath: string) => {
       "INSERT INTO settlements (invoice_id, amount, to_address, breakdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
     ),
     insertRefund: sql.prepare(
-      `INSERT OR IGNORE INTO refunds (event_id, invoice_id, reason, asset_contract_id, to_address, amount, created_at, updated_at)
-       VALUES (@event_id, @invoice_id, @reason, @asset_contract_id, @to_address, @amount, @ts, @ts)`,
+      `INSERT OR IGNORE INTO refunds (event_id, invoice_id, reason, asset_contract_id, to_address, amount, hold_until, created_at, updated_at)
+       VALUES (@event_id, @invoice_id, @reason, @asset_contract_id, @to_address, @amount, @hold_until, @ts, @ts)`,
+    ),
+    // Deposits to an address nobody had registered, whose refund is still waiting out its hold.
+    heldEvents: sql.prepare<[string], EventRow>(
+      `SELECT e.* FROM events e JOIN refunds r ON r.event_id = e.id
+       WHERE e.to_muxed_id = ? AND e.match = 'UNKNOWN_MUXED_ID' AND r.reason = 'UNKNOWN_INVOICE'
+         AND r.status = 'PENDING' AND r.attempted_at IS NULL AND r.hold_until IS NOT NULL
+       ORDER BY e.ledger, e.id`,
+    ),
+    cancelHeldRefund: sql.prepare(
+      "DELETE FROM refunds WHERE event_id = ? AND reason = 'UNKNOWN_INVOICE' AND status = 'PENDING' AND attempted_at IS NULL AND hold_until IS NOT NULL",
+    ),
+    claimEvent: sql.prepare("UPDATE events SET invoice_id = ?, match = 'MATCHED' WHERE id = ? AND match = 'UNKNOWN_MUXED_ID'"),
+    maturedHeldRefunds: sql.prepare<[string], RefundRow>(
+      "SELECT * FROM refunds WHERE status = 'PENDING' AND attempted_at IS NULL AND hold_until IS NOT NULL AND hold_until <= ? ORDER BY id",
     ),
     refundById: sql.prepare<[number], RefundRow>("SELECT * FROM refunds WHERE id = ?"),
     markRefundAttempted: sql.prepare(
@@ -555,9 +573,12 @@ export const openDb = (dbPath: string) => {
 
     /** Returns the new refund id, or undefined when this event already has a refund. */
     insertRefund: (
-      r: Pick<RefundRow, "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount"> & { event_id: string | null },
+      r: Pick<RefundRow, "invoice_id" | "reason" | "asset_contract_id" | "to_address" | "amount"> & {
+        event_id: string | null;
+        hold_until?: string | null;
+      },
     ): number | undefined => {
-      const res = stmts.insertRefund.run({ ...r, ts: now() });
+      const res = stmts.insertRefund.run({ hold_until: null, ...r, ts: now() });
       return res.changes === 1 ? Number(res.lastInsertRowid) : undefined;
     },
     getRefund: (id: number) => stmts.refundById.get(id),
@@ -570,6 +591,14 @@ export const openDb = (dbPath: string) => {
       stmts.updateRefund.run(status, txHash, error, now(), id),
     refundsForInvoices: (ids: string[]) => stmts.refundsForInvoices.all(JSON.stringify(ids)),
     unattemptedRefunds: () => stmts.unattemptedRefunds.all(),
+    heldEvents: (muxedId: string) => stmts.heldEvents.all(muxedId),
+    /**
+     * Takes a held deposit away from its pending refund and gives it to an invoice. False when the
+     * refund has already started (or finished): then the money is on its way back and stays so.
+     */
+    claimHeldEvent: (eventId: string, invoiceId: string): boolean =>
+      stmts.cancelHeldRefund.run(eventId).changes === 1 && stmts.claimEvent.run(invoiceId, eventId).changes === 1,
+    maturedHeldRefunds: () => stmts.maturedHeldRefunds.all(now()),
     listRefundsForMerchant: (merchantId: string, limit: number) => stmts.listRefundsForMerchant.all(merchantId, limit),
 
     insertAccess: (invoiceId: string, resource: string) => stmts.insertAccess.run(invoiceId, resource),

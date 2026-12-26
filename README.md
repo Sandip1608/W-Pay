@@ -23,7 +23,7 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 | | |
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare: setup funds a testnet payer by itself. |
-| **Check it** | `npm run check` runs the typecheck, the linter and 89 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
+| **Check it** | `npm run check` runs the typecheck, the linter and 91 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
 | **On chain** | Treasury contract [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [Live on testnet](#live-on-testnet) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the Full Orbit submission period; the first commit is dated 25 December 2026. There is no earlier codebase behind it. |
 | **What is not real** | [What is real, what is demo-only](#what-is-real-what-is-demo-only) says exactly which parts are testnet conveniences. |
@@ -321,9 +321,16 @@ await wpay.createInvoice({ orderRef: "INV-2027-0042", asset: "USDC", expectedAmo
 - The SDK does this with no Stellar library. Its own address encoding is tested against the Stellar SDK
   (`test/derive.test.ts`).
 
-Register the reference before the customer pays. A payment to an address the server does not know yet is
-treated like any payment to an unknown address: it is sent back. A reference fixes its address, so it can be
-registered once. The address key (`wak_…`) is shown once, at signup.
+**Pay first, register later.** By default a payment to an address the server does not know is sent straight
+back. With `UNKNOWN_HOLD_MINUTES` set, such a payment is held for that long instead. If the merchant registers
+the reference within the window, the payment is credited to the new invoice exactly as if it had just
+arrived: status, webhook, the contract's record, and a refund of anything above the price. If nobody
+registers it, it goes back when the hold ends. A deposit whose refund has already started is never claimed,
+so money cannot be both returned and credited (`test/poller.test.ts`).
+
+The wait applies to every payment to an unknown address, so a genuine mistake is returned after the hold
+rather than at once. A reference fixes its address, so it can be registered once. The address key (`wak_…`)
+is shown once, at signup.
 
 ## A shop that uses it
 
@@ -403,6 +410,9 @@ after a first deposit; whether a shorter period would cut the fee has not been m
 | Subscription: left to lapse, then 0.3 XLM sent: `LAPSED` → `ACTIVE`, 0.1 XLM carried towards the next period | [`453b6667…1a97f835`](https://stellar.expert/explorer/testnet/tx/453b66674e6fe8607eb1c16acb26b3e310321de31f86a85908d66ead1a97f835) |
 | Subscription: the 0.5 XLM received, paid out to the merchant | [`ed3b8e21…a29efe93`](https://stellar.expert/explorer/testnet/tx/ed3b8e216fc9a2949bf63dcb3ec01d7554f08d1ea604196c8f7eaafaa29efe93) |
 | **Derived address:** computed offline by the SDK, then registered and paid: `PAID` | [`17539008…0a445e9b`](https://stellar.expert/explorer/testnet/tx/175390088a5d03e51ef501087432d9aac97fc3e5bd1c64c19d62a1bf0a445e9b) |
+| Derived address paid **before** it was registered (0.25 XLM, held), then registered for 0.2 XLM: credited as `OVERPAID` | [`587880a1…89cc7387`](https://stellar.expert/explorer/testnet/tx/587880a15df1590dc553d0215f923a94f2d7201fa7198651735160d189cc7387) |
+| …and the 0.05 XLM above the price refunded | [`04581261…20ab33b6`](https://stellar.expert/explorer/testnet/tx/04581261c6a50bfa0ab2a832873681da8a18ddaaa67b121d589464ff20ab33b6) |
+| A second unregistered address paid 0.15 XLM and never registered: returned when the one-minute hold ended | [`d533e9be…4dfaffda`](https://stellar.expert/explorer/testnet/tx/d533e9bec3451acd16534d5cc08aec450fdc4ce96145c4099c72a93a4dfaffda) / [`11a4c6e8…e3dbe00d`](https://stellar.expert/explorer/testnet/tx/11a4c6e8068a01346c9c7551f520977c0a90b1b561990143c589e091e3dbe00d) |
 | **Example shop:** a $0.10 order paid as 0.868033 XLM; the shop released the licence key on the signed webhook | [`a75e36dd…ff3423f4`](https://stellar.expert/explorer/testnet/tx/a75e36ddc3adb9cd092e950f8a8983cc00f229a0974239202292217cff3423f4) |
 | Example shop: 0.5 XLM membership payment that opened the members-only page | [`64237c40…3b96eefb`](https://stellar.expert/explorer/testnet/tx/64237c402ea60dc49b912d430d26ef2e4f917f79dadfd339f1acdf9b3b96eefb) |
 
@@ -663,7 +673,7 @@ npm run demo:e2e    # real testnet round trip
 the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
 public checkout, QR, the 402 flow, the x402 challenge and what it refuses, deposit addresses, payment links,
 the whole life of a prepaid tab, merchant refunds, per-merchant webhook secrets, rate limiting, security
-headers, the health check, rate limits behind a trusted proxy, subscriptions, derived addresses), the SDK
+headers, the health check, rate limits behind a trusted proxy, subscriptions, derived addresses), held payments claimed by a late registration, the SDK
 against a running server, the
 wallet-payment relay (what it accepts and the six shapes it
 refuses), fiat-to-stroop conversion, subscription periods (early renewal, lapse, part payments), the example shop

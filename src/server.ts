@@ -90,6 +90,7 @@ export const createApp = (config: Config) => {
           webhooks.resumePending();
           ctx.book.resumePending();
           refunder.resumeQueued();
+          refunder.startHoldTimer();
           poller.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);
         });
@@ -98,6 +99,7 @@ export const createApp = (config: Config) => {
       }),
     stop: async (): Promise<void> => {
       await poller.stop();
+      refunder.stopHoldTimer();
       await new Promise<void>((resolve) => (http ? http.close(() => resolve()) : resolve()));
       http?.closeAllConnections();
       db.close();

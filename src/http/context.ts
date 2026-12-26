@@ -255,6 +255,8 @@ export const createContext = (config: Config) => {
         muxedId: row.muxed_id,
         wAddress: row.w_address,
       });
+      // A derived address may have been paid before it was registered: take those deposits over.
+      if (derivedId !== undefined && poller.claimHeld(row.id) > 0) return db.getInvoice(id) ?? row;
       return row;
     }
     throw new ApiError(500, "MUXED_ID_ALLOCATION_FAILED", "could not allocate a unique muxed id");

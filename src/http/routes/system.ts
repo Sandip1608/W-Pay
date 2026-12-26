@@ -39,6 +39,7 @@ export const systemRoutes = (app: Router, ctx: AppContext): void => {
       network: config.STELLAR_NETWORK_PASSPHRASE,
       networkName: ctx.network,
       signupOpen: !config.SIGNUP_TOKEN,
+      unknownHoldMinutes: config.UNKNOWN_HOLD_MINUTES,
       rpcUrl: config.STELLAR_RPC_URL,
       treasuryContractId: config.TREASURY_CONTRACT_ID,
       demoAssetContractId: config.DEMO_ASSET_CONTRACT_ID,

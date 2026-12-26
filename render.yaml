@@ -14,6 +14,8 @@ services:
         generateValue: true
       - key: TRUST_PROXY
         value: "1"
+      - key: UNKNOWN_HOLD_MINUTES
+        value: "5"
       - key: DEMO_STORE
         value: "true"
       - key: AUTO_SETTLE

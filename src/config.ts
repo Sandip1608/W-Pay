@@ -41,6 +41,10 @@ const envSchema = z.object({
     .string()
     .default("true")
     .transform((v) => v === "true" || v === "1"),
+  // How long a payment to an address nobody has registered is kept before it is sent back. In that
+  // time a merchant can register the derived address it was sent to and have it credited. 0 = send
+  // it back at once.
+  UNKNOWN_HOLD_MINUTES: z.coerce.number().min(0).max(1440).default(0),
   // Refunds below this (asset units) are not worth the network fee and are skipped.
   REFUND_MIN: z.string().default("0.01"),
   // Platform fee taken on every payout, in basis points (100 = 1%), sent to PLATFORM_FEE_ADDRESS.

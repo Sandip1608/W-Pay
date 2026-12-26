@@ -24,6 +24,8 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
   const send = async (refundId: number): Promise<void> => {
     if (!adminSecret) return;
     const queued = db.getRefund(refundId);
+    // Still inside its hold: a merchant may yet register the address this was paid to.
+    if (queued?.hold_until && Date.parse(queued.hold_until) > Date.now()) return;
     const source = queued?.invoice_id && FROM_INVOICE.includes(queued.reason) ? db.getInvoice(queued.invoice_id) : undefined;
     if (source) {
       // The contract refunds only what it has on record for this invoice and this payer. If that
@@ -106,9 +108,23 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
     inFlight.add(p);
   };
 
+  let holdTimer: NodeJS.Timeout | undefined;
+
   return {
     enabled: Boolean(adminSecret) && config.AUTO_REFUND,
     dispatch,
+    /** Sends held refunds once their hold is over and nobody claimed the deposit. */
+    startHoldTimer: (everyMs = 15_000): void => {
+      if (holdTimer || config.UNKNOWN_HOLD_MINUTES <= 0) return;
+      holdTimer = setInterval(() => {
+        for (const row of db.maturedHeldRefunds()) dispatch(row.id);
+      }, everyMs);
+      holdTimer.unref();
+    },
+    stopHoldTimer: (): void => {
+      clearInterval(holdTimer);
+      holdTimer = undefined;
+    },
     /** Refunds queued by a previous process that never reached submission. */
     resumeQueued: (): void => {
       for (const row of db.unattemptedRefunds()) dispatch(row.id);

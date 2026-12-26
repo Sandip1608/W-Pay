@@ -110,6 +110,7 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
   const knownAssets = new Set([config.DEMO_ASSET_CONTRACT_ID, ...(config.USDC_CONTRACT_ID ? [config.USDC_CONTRACT_ID] : [])]);
   const autoRefund = config.AUTO_REFUND && Boolean(config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET);
   const refundMin = toStroops(config.REFUND_MIN);
+  const holdMs = config.UNKNOWN_HOLD_MINUTES * 60_000;
 
   // No contractIds filter: any asset can pay the treasury. Each event's emitting contract is
   // checked against the invoice's asset afterwards, so a look-alike contract cannot fake a payment.
@@ -286,6 +287,8 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
             asset_contract_id: assetContractId,
             to_address: decoded.from,
             amount: refund.amount.toString(),
+            // Nobody knows this address yet. Its owner may be about to register it, so wait a while.
+            hold_until: refund.reason === "UNKNOWN_INVOICE" && holdMs > 0 ? new Date(Date.now() + holdMs).toISOString() : null,
           });
         }
       }
@@ -362,7 +365,70 @@ export const createPoller = (db: Db, config: Config, webhooks: WebhookDispatcher
       });
   };
 
+  /**
+   * A merchant has just registered an address. Payments that reached it while nobody knew it, and
+   * whose refund is still on hold, are credited to the new invoice as if they had arrived now.
+   * Returns how many deposits were claimed.
+   */
+  const claimHeld = (invoiceId: string): number => {
+    let claimed = 0;
+    const outcomes: AppliedEvent[] = [];
+    db.transaction(() => {
+      const registered = db.getInvoice(invoiceId);
+      if (!registered) return;
+      for (const event of db.heldEvents(registered.muxed_id)) {
+        const invoice = db.getInvoice(invoiceId);
+        if (!invoice) return;
+        // The rules of a normal payment still apply: right asset, and not after the invoice expired.
+        if (event.asset_contract_id !== invoice.asset_contract_id) continue;
+        if (invoice.expires_at && Date.parse(event.ledger_closed_at) > Date.parse(invoice.expires_at)) continue;
+        // Only if the refund has not started. Otherwise the money is already going back.
+        if (!db.claimHeldEvent(event.id, invoice.id)) continue;
+        const amount = BigInt(event.amount);
+        const result: AppliedEvent = { deliveryIds: [] };
+        const open = invoice.kind !== "invoice";
+        if (autoRefund && !open && isValidPayoutAddress(event.from_address)) {
+          const refund = refundFor({
+            match: "MATCHED",
+            amount,
+            assetKnown: true,
+            receivedBefore: BigInt(invoice.received_amount),
+            expected: BigInt(invoice.expected_amount),
+            min: refundMin,
+          });
+          if (refund) {
+            result.refundId = db.insertRefund({
+              event_id: event.id,
+              invoice_id: invoice.id,
+              reason: refund.reason,
+              asset_contract_id: event.asset_contract_id,
+              to_address: event.from_address,
+              amount: refund.amount.toString(),
+            });
+          }
+        }
+        creditDeposit(result, invoice, {
+          eventId: event.id,
+          txHash: event.tx_hash,
+          ledger: event.ledger,
+          from: event.from_address,
+          amount,
+        });
+        log("info", "held deposit claimed by a newly registered address", {
+          invoiceId: invoice.id,
+          eventId: event.id,
+          txHash: event.tx_hash,
+        });
+        outcomes.push(result);
+        claimed += 1;
+      }
+    });
+    for (const outcome of outcomes) afterCommit(outcome);
+    return claimed;
+  };
+
   return {
+    claimHeld,
     status: () => ({ ...status }),
     start: (): void => {
       if (status.running) return;

@@ -149,6 +149,8 @@ const rpcServer = http.createServer((req, res) => {
 
 const db = openDb(":memory:");
 let stop: () => Promise<void>;
+// Registers an invoice on an id after the fact and lets it claim deposits held for that id.
+let registerLate: (ref: string, id: bigint, expected: bigint) => Promise<number>;
 
 before(async () => {
   await new Promise<void>((r) => rpcServer.listen(0, "127.0.0.1", r));
@@ -200,6 +202,7 @@ before(async () => {
     DEMO_ASSET_CONTRACT_ID: ASSET,
     USDC_CONTRACT_ID: "",
     AUTO_REFUND: "true",
+    UNKNOWN_HOLD_MINUTES: "10",
     REFUND_MIN: "0.0000001",
     TREASURY_ADMIN_SECRET: Keypair.random().secret(),
   });
@@ -213,6 +216,12 @@ before(async () => {
   for (let i = 0; i < 80 && getEventsCalls < 2; i++) await new Promise((r) => setTimeout(r, 100));
   await poller.stop();
   await webhooks.idle();
+  registerLate = async (ref, id, expected) => {
+    mk(ref, id, expected, true);
+    const claimed = poller.claimHeld(ref);
+    await webhooks.idle();
+    return claimed;
+  };
   stop = async () => {
     await new Promise<void>((r) => rpcServer.close(() => r()));
     db.close();
@@ -358,4 +367,82 @@ test("a tab accumulates top-ups, remembers who funded it, and refuses money once
   assert.deepEqual(invoice("tab"), { status: "PAID", received: "750" });
   assert.equal(db.getTab("tab")?.refund_address, PAYER);
   assert.deepEqual(invoice("closedTab"), { status: "PENDING", received: "0" });
+});
+
+// Last on purpose: it changes rows the tests above look at.
+test("a payment held for an unregistered address is credited when its owner registers the address", async () => {
+  const held = db.sql.prepare("SELECT reason, hold_until FROM refunds").all() as { reason: string; hold_until: string | null }[];
+  // Only the payment to an address nobody knew is held; every other refund goes at once.
+  for (const r of held) assert.equal(r.hold_until !== null, r.reason === "UNKNOWN_INVOICE", r.reason);
+  const hold = held.find((r) => r.reason === "UNKNOWN_INVOICE")?.hold_until ?? "";
+  assert.ok(Date.parse(hold) > Date.now() + 9 * 60_000 && Date.parse(hold) <= Date.now() + 10 * 60_000);
+  assert.deepEqual(db.maturedHeldRefunds(), []);
+
+  const creditsBefore = db.pendingCredits().length;
+  const queuedBefore = refundsQueued.length;
+  // 100 had been sent to the unknown id; its owner now registers an invoice of 60 there.
+  assert.equal(await registerLate("ghostOwner", ids.ghost, 60n), 1);
+  assert.deepEqual(invoice("ghostOwner"), { status: "OVERPAID", received: "100" });
+
+  const refunds = db.sql
+    .prepare("SELECT reason, amount, invoice_id, hold_until FROM refunds WHERE reason IN ('UNKNOWN_INVOICE','OVERPAYMENT')")
+    .all() as {
+    reason: string;
+    amount: string;
+    invoice_id: string | null;
+    hold_until: string | null;
+  }[];
+  // The whole-amount refund is gone; only the 40 above the price goes back, without a hold.
+  assert.deepEqual(refunds.map((r) => `${r.reason}:${r.amount}:${r.invoice_id}:${r.hold_until}`).sort(), [
+    "OVERPAYMENT:40:ghostOwner:null",
+    "OVERPAYMENT:50:over:null",
+  ]);
+  assert.equal(refundsQueued.length, queuedBefore + 1);
+  const event = db.eventsForInvoices(["ghostOwner"]);
+  assert.deepEqual(
+    event.map((e) => `${e.match}:${e.amount}`),
+    ["MATCHED:100"],
+  );
+  // It is reported to the treasury contract and to the merchant like any other payment.
+  assert.equal(db.pendingCredits().length, creditsBefore + 1);
+  assert.ok(statusChanges.includes("ghostOwner:OVERPAID"));
+  assert.ok(hooks.some((h) => h.valid && h.body.invoice.orderRef === "ghostOwner" && h.body.invoice.status === "OVERPAID"));
+
+  // Nothing is left to claim a second time.
+  assert.equal(db.heldEvents(ids.ghost.toString()).length, 0);
+});
+
+test("a held deposit whose refund has already started cannot be claimed", () => {
+  const eventId = "held-but-started";
+  db.insertEvent({
+    id: eventId,
+    invoice_id: null,
+    match: "UNKNOWN_MUXED_ID",
+    tx_hash: "ab".repeat(32),
+    ledger: LEDGER,
+    ledger_closed_at: new Date().toISOString(),
+    asset_contract_id: ASSET,
+    from_address: PAYER,
+    amount: "70",
+    to_muxed_id: "424242",
+  });
+  const refundId = db.insertRefund({
+    event_id: eventId,
+    invoice_id: null,
+    reason: "UNKNOWN_INVOICE",
+    asset_contract_id: ASSET,
+    to_address: PAYER,
+    amount: "70",
+    hold_until: new Date(Date.now() - 1000).toISOString(),
+  });
+  assert.ok(refundId !== undefined);
+  // Its hold is over, so the refunder picks it up and claims it for sending.
+  assert.deepEqual(
+    db.maturedHeldRefunds().map((r) => r.id),
+    [refundId],
+  );
+  assert.equal(db.markRefundAttempted(refundId), true);
+  assert.equal(db.heldEvents("424242").length, 0);
+  assert.equal(db.claimHeldEvent(eventId, "paid"), false);
+  assert.equal(db.getRefund(refundId)?.status, "PENDING"); // still going back to the payer
 });

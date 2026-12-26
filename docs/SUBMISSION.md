@@ -32,7 +32,9 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
 - Subscriptions the subscriber pays into: a permanent address per subscriber, each payment buys a period,
   and nothing is ever pulled from a wallet. No allowance to grant, nothing to revoke.
 - Addresses a merchant computes offline from its own order reference and a secret key: ten thousand
-  invoices can be stamped with their own addresses with no API call and no on-chain cost.
+  invoices can be stamped with their own addresses with no API call and no on-chain cost. A customer can
+  even pay before the merchant has told the server about the invoice: the payment is held, then credited
+  when the reference is registered, or returned if it never is.
 - A one-file TypeScript SDK, an embeddable pay button and CSV export for the merchant's side.
 
 **Who it is for.** Online shops and freelancers invoicing in stablecoins, marketplaces that split each sale,
@@ -48,7 +50,7 @@ testnet. The README states where that advantage ends (customers with more than a
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. The README lists a testnet transaction for every
-feature above. 89 service tests and 14 contract tests run in CI. Everything was built during the submission
+feature above. 91 service tests and 14 contract tests run in CI. Everything was built during the submission
 period.
 
 ## Demo video plan (about three minutes)
