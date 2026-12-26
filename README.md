@@ -391,8 +391,9 @@ customers apart. For 10,000 customers who each pay once (mainnet reserve of 0.5 
 
 There is also a fixed cost that does not depend on the number of customers: keeping the contract itself
 alive. Extending the treasury's code and instance to 90 days cost **12.9 XLM** in one transaction on testnet
-([`083c5446…37d4288c`](https://stellar.expert/explorer/testnet/tx/083c5446a9fbd46c97444ee60a74888556c06c47af61e070ac8259e137d4288c)), and has to be repeated roughly every 60 days. For a merchant with few
-payments this, not the per-invoice fee, is the main cost. Mainnet pricing may differ and has not been measured.
+([`083c5446…37d4288c`](https://stellar.expert/explorer/testnet/tx/083c5446a9fbd46c97444ee60a74888556c06c47af61e070ac8259e137d4288c)), and another extension falls due roughly every 60 days; what a repeat costs has
+not been measured. For a merchant with few payments this, not the per-invoice fee, is the main cost. Mainnet
+pricing may differ and has not been measured either.
 
 W-Pay's cost is not zero, and it is spent rather than locked. An address is free to create and costs nothing
 if it is never paid. When it is paid, the operator pays the network for the treasury contract's own record of
