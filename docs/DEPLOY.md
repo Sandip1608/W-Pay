@@ -1,0 +1,52 @@
+# Hosting W-Pay
+
+W-Pay is one Node process (API, event poller, dashboard, checkout pages) with a SQLite file. Anything
+that runs a container can host it.
+
+## Run the container
+
+```bash
+npm run setup                 # writes .env with a funded testnet payer and the treasury address
+docker compose up --build     # → http://localhost:3000   (WPAY_PORT=3055 to use another port)
+```
+
+Without compose:
+
+```bash
+docker build -t w-pay .
+docker run -p 3000:3000 -v w-pay-data:/app/data --env-file .env w-pay
+```
+
+The image listens on `0.0.0.0:3000`, keeps its database in `/app/data` and reports health on
+`GET /healthz` (the image's `HEALTHCHECK` uses it).
+
+## Settings that matter on a public host
+
+| Variable | Why |
+| --- | --- |
+| `TREASURY_CONTRACT_ID` | Required. The `C...` contract every invoice address is derived from. |
+| `DEMO_PAYER_SECRET` | Testnet-only key behind the "Pay (test wallet)" button. It is also the treasury admin unless `TREASURY_ADMIN_SECRET` is set, so payouts and refunds need one of the two. Never put a mainnet key here. |
+| `TRUST_PROXY=1` | Hosting platforms put a proxy in front of the app. Without this every visitor shares one rate-limit bucket. |
+| `WEBHOOK_SECRET` | Change it from the default. |
+| `RATE_LIMIT_PER_MINUTE` | Limit on the endpoints that need no API key (signup, test payments, 402 challenges). |
+
+The process is the only writer of its database and the only poller for its treasury: run **one**
+instance. Two instances on the same treasury would both try to refund and settle.
+
+## Render
+
+`render.yaml` in the repository root is a blueprint: in Render choose **New → Blueprint**, select the
+repository, and fill in `TREASURY_CONTRACT_ID` and `DEMO_PAYER_SECRET` when asked.
+
+The free plan has no persistent disk and sleeps when idle. After a restart the invoice list is empty and
+the poller starts again from the latest ledger; payments already made stay on chain and in the treasury
+contract's own records. For a demo that keeps its history, attach a disk at `/app/data` (paid plan) or
+use a host with volumes.
+
+## After it is up
+
+```bash
+curl https://<your-host>/healthz        # {"ok":true,...,"poller":{"running":true,...}}
+```
+
+Then open `/`, create a merchant and an invoice, and pay it from the checkout page.

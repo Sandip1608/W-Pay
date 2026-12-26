@@ -1,0 +1,20 @@
+# Render blueprint: New → Blueprint → pick this repository. See docs/DEPLOY.md.
+services:
+  - type: web
+    name: w-pay
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: TREASURY_CONTRACT_ID
+        sync: false # the C... treasury contract, e.g. the testnet one in the README
+      - key: DEMO_PAYER_SECRET
+        sync: false # TESTNET-ONLY S... key; enables the "test wallet" button and payouts
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      - key: AUTO_SETTLE
+        value: "false"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
