@@ -7,6 +7,12 @@ import { type AppContext, EXPLORER_TX } from "../context";
 export const systemRoutes = (app: Router, ctx: AppContext): void => {
   const { config, poller, settler, refunder, webhooks, assets, payerPublicKey } = ctx;
 
+  // Liveness for hosting platforms and uptime checks. No secrets, no database or network work.
+  app.get("/healthz", (_req, res) => {
+    res.setHeader("cache-control", "no-store");
+    res.json({ ok: true, uptimeSeconds: Math.round(process.uptime()), poller: poller.status() });
+  });
+
   // Demo-only receiver so the dashboard can show a signed delivery without an external endpoint.
   // Verifies the HMAC over the RAW body, exactly as a real merchant endpoint should.
   app.post("/api/demo-webhook", express.raw({ type: "*/*", limit: "100kb" }), (req: Request, res: Response) => {

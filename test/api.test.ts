@@ -63,6 +63,16 @@ const signup = async (name: string) =>
     payoutAddress: string;
   };
 
+test("healthz answers without a key and is never cached", async () => {
+  const res = await fetch(`${base}/healthz`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const body = (await res.json()) as { ok: boolean; uptimeSeconds: number; poller: unknown };
+  assert.equal(body.ok, true);
+  assert.ok(body.uptimeSeconds >= 0);
+  assert.ok(body.poller && typeof body.poller === "object");
+});
+
 test("merchant signup returns an API key once and stores only its hash", async () => {
   const m = await signup("Shop A");
   assert.match(m.apiKey, /^wpay_[A-Za-z0-9_-]{32}$/);
