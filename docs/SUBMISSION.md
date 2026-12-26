@@ -31,6 +31,8 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
   then serve thousands of requests without a transaction each.
 - Subscriptions the subscriber pays into: a permanent address per subscriber, each payment buys a period,
   and nothing is ever pulled from a wallet. No allowance to grant, nothing to revoke.
+- If the service disappears, customers are not stuck: after a set period of operator silence each payer can
+  take their own unpaid-out payment back from the contract with their own key. Proven on testnet.
 - Addresses a merchant computes offline from its own order reference and a secret key: ten thousand
   invoices can be stamped with their own addresses with no API call and no on-chain cost. A customer can
   even pay before the merchant has told the server about the invoice: the payment is held, then credited
@@ -50,7 +52,7 @@ testnet. The README states where that advantage ends (customers with more than a
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. The README lists a testnet transaction for every
-feature above. 91 service tests and 14 contract tests run in CI. Everything was built during the submission
+feature above. 91 service tests and 22 contract tests run in CI. Everything was built during the submission
 period.
 
 ## Demo video plan (about three minutes)

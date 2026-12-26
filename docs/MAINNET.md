@@ -19,8 +19,9 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 ## Steps
 
 1. **Create the operator account.** A new mainnet account that will deploy the treasury and sign its payouts
-   and refunds. Fund it with about 10 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
-   testnet (0.97 upload, 0.002 deploy), and it then pays about 0.08 XLM per paid invoice (see the README,
+   and refunds. Fund it with about 30 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
+   testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 12.9 XLM roughly every 60 days to keep the
+   contract alive (see the README,
    "What it costs"). Mainnet fees can differ.
 2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`.
 3. **Work out the treasury address** before deploying, so the configuration can be written first:
@@ -48,11 +49,17 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 
 ## What you are trusting
 
-- **The contract is not audited.** It has 14 tests and has moved only test money. Keep balances small: pay
+- **The contract is not audited.** It has 22 tests and has moved only test money. Keep balances small: pay
   out often (`AUTO_SETTLE=true`) so the treasury holds little at any moment.
 - **The operator key can pay out and refund, within the contract's rules.** The contract only pays the
   recipients recorded for an invoice, and refunds only to an address that paid it, but the key decides when.
   It also reports deposits to the contract. Treat it like a hot wallet key.
+- **Keep the service running.** If the operator sends nothing for `reclaim_after` (14 days by default),
+  payers can take back payments that have not been paid out yet. The server sends heartbeats by itself, so
+  this only matters after a long outage; pay out often and it matters even less. The admin can change the
+  period with `npx tsx scripts/treasury.ts reclaim-after <seconds>`.
+- **Budget for rent.** Keeping the contract alive cost 12.9 XLM per 90-day extension on testnet, on top of
+  the per-invoice fees.
 - **The admin can upgrade the contract.** Today the admin and the operator are the same account. Before
   holding meaningful sums, move the admin role to a multisig account.
 - **One instance.** The service is a single process with a SQLite file. Run exactly one against a treasury,
