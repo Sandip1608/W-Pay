@@ -23,7 +23,7 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 | | |
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare: setup funds a testnet payer by itself. |
-| **Check it** | `npm run check` runs the typecheck, the linter and 81 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
+| **Check it** | `npm run check` runs the typecheck, the linter and 89 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
 | **On chain** | Treasury contract [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [Live on testnet](#live-on-testnet) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the Full Orbit submission period; the first commit is dated 25 December 2026. There is no earlier codebase behind it. |
 | **What is not real** | [What is real, what is demo-only](#what-is-real-what-is-demo-only) says exactly which parts are testnet conveniences. |
@@ -146,7 +146,7 @@ from the signed webhook, not from the browser event. `/example-shop.html?invoice
 ## What the address-per-invoice design makes possible
 
 Every deposit event names the sender and the invoice id, and all funds sit in one contract the service can
-instruct. Seven things follow that a memo field or a pile of per-customer accounts cannot do.
+instruct. Eight things follow that a memo field or a pile of per-customer accounts cannot do.
 
 ### 1. Mistaken payments refund themselves
 
@@ -301,6 +301,30 @@ curl -s localhost:3000/api/subscriptions -H "authorization: Bearer $KEY" -H 'con
 Money received is paid out like a deposit address (`POST /api/invoices/:id/settle`). No webhook is sent at
 the moment a subscription lapses: check `active` when the subscriber next asks for something.
 
+### 8. Addresses the merchant works out alone
+
+The id inside a `W...` address is 64 bits the merchant may choose. W-Pay lets a merchant compute it from its
+own order reference and a secret address key, with no call to the server:
+
+```ts
+import { deriveAddress } from "./sdk";
+const { wAddress } = deriveAddress({ treasuryContractId, addressKey: process.env.WPAY_ADDRESS_KEY, orderRef: "INV-2027-0042" });
+// print it on the invoice now; tell W-Pay later:
+await wpay.createInvoice({ orderRef: "INV-2027-0042", asset: "USDC", expectedAmount: "120", derived: true });
+```
+
+- A billing run can stamp ten thousand invoices with their own addresses from a spreadsheet, offline, at no
+  cost: an address costs nothing until it is paid.
+- The merchant keeps issuing addresses while W-Pay is unreachable.
+- The server derives the same id from the same key (`src/derive.ts`), so it never trusts an id it is sent.
+  Without the key nobody can predict a merchant's addresses or register one that is not theirs.
+- The SDK does this with no Stellar library. Its own address encoding is tested against the Stellar SDK
+  (`test/derive.test.ts`).
+
+Register the reference before the customer pays. A payment to an address the server does not know yet is
+treated like any payment to an unknown address: it is sent back. A reference fixes its address, so it can be
+registered once. The address key (`wak_…`) is shown once, at signup.
+
 ## A shop that uses it
 
 `examples/store` is **Orbit Supply**, a small shop built the way a customer of W-Pay would build one. It
@@ -378,6 +402,7 @@ after a first deposit; whether a shorter period would cut the fee has not been m
 | **Subscription** (0.2 XLM per period): first payment, `PENDING` → `ACTIVE` | [`9003cfd4…a2437a9d`](https://stellar.expert/explorer/testnet/tx/9003cfd4b1744aa0f8cd8270fd8c7d1bd79e3ab2cec7d5b7ad6c2a76a2437a9d) |
 | Subscription: left to lapse, then 0.3 XLM sent: `LAPSED` → `ACTIVE`, 0.1 XLM carried towards the next period | [`453b6667…1a97f835`](https://stellar.expert/explorer/testnet/tx/453b66674e6fe8607eb1c16acb26b3e310321de31f86a85908d66ead1a97f835) |
 | Subscription: the 0.5 XLM received, paid out to the merchant | [`ed3b8e21…a29efe93`](https://stellar.expert/explorer/testnet/tx/ed3b8e216fc9a2949bf63dcb3ec01d7554f08d1ea604196c8f7eaafaa29efe93) |
+| **Derived address:** computed offline by the SDK, then registered and paid: `PAID` | [`17539008…0a445e9b`](https://stellar.expert/explorer/testnet/tx/175390088a5d03e51ef501087432d9aac97fc3e5bd1c64c19d62a1bf0a445e9b) |
 | **Example shop:** a $0.10 order paid as 0.868033 XLM; the shop released the licence key on the signed webhook | [`a75e36dd…ff3423f4`](https://stellar.expert/explorer/testnet/tx/a75e36ddc3adb9cd092e950f8a8983cc00f229a0974239202292217cff3423f4) |
 | Example shop: 0.5 XLM membership payment that opened the members-only page | [`64237c40…3b96eefb`](https://stellar.expert/explorer/testnet/tx/64237c402ea60dc49b912d430d26ef2e4f917f79dadfd339f1acdf9b3b96eefb) |
 
@@ -485,9 +510,9 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/merchants` | – | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) + `webhookSecret` (shown once) |
+| `POST` | `/api/merchants` | – (`X-Signup-Token` when `SIGNUP_TOKEN` is set) | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) + `webhookSecret` and `addressKey` (shown once) |
 | `GET` | `/api/merchants/me` | key | the merchant behind the key |
-| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount \| (fiatAmount, fiatCurrency?), webhookUrl?, expiresInMinutes?, splits? }` → invoice with `wAddress`, `checkoutPath` |
+| `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount \| (fiatAmount, fiatCurrency?), webhookUrl?, expiresInMinutes?, splits?, derived? }` → invoice with `wAddress`, `checkoutPath` |
 | `GET` | `/api/invoices?limit=` | key | invoices with status, received / settled amounts, payments and payouts |
 | `GET` | `/api/invoices/:id` | key | one invoice |
 | `POST` | `/api/invoices/:id/settle` | key | pay out everything received and not yet settled → `{ amount, to, txHash }` |
@@ -638,11 +663,12 @@ npm run demo:e2e    # real testnet round trip
 the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
 public checkout, QR, the 402 flow, the x402 challenge and what it refuses, deposit addresses, payment links,
 the whole life of a prepaid tab, merchant refunds, per-merchant webhook secrets, rate limiting, security
-headers, the health check, rate limits behind a trusted proxy, subscriptions), the SDK
+headers, the health check, rate limits behind a trusted proxy, subscriptions, derived addresses), the SDK
 against a running server, the
 wallet-payment relay (what it accepts and the six shapes it
 refuses), fiat-to-stroop conversion, subscription periods (early renewal, lapse, part payments), the example shop
-(forged, partial, paid and repeated webhooks), the cost model, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
+(forged, partial, paid and repeated webhooks), the cost model, offline address derivation checked against the Stellar SDK, network defaults and the
+mainnet start-up checks, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
@@ -657,6 +683,13 @@ every push in GitHub Actions (`.github/workflows/ci.yml`).
 `docker compose up --build` runs the service in a container; [`docs/DEPLOY.md`](docs/DEPLOY.md) covers
 the settings a public host needs and includes a Render blueprint. `GET /healthz` reports liveness and the
 poller's position.
+
+## Mainnet
+
+W-Pay has only been run on testnet, but nothing in it is tied to testnet: asset contracts, explorer links and
+the checkout pages follow the configured network, and on mainnet the service refuses to start with the test
+wallet, the default webhook secret or open signup. [`docs/MAINNET.md`](docs/MAINNET.md) is the deployment
+checklist and says what you would be trusting.
 
 ## Configuration
 
@@ -686,6 +719,8 @@ src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer, wallet-signed pa
 src/rates.ts     fiat prices and fiat → stroop conversion
 src/subscription.ts  subscription state worked out from deposits
 src/http/routes/subscriptions.ts  subscription API
+src/derive.ts    invoice ids derived from a merchant's address key and order reference
+src/network.ts   network name, explorer links and asset contracts per network
 src/cost.ts      on-chain cost model behind `npm run compare:cost`
 examples/store/  Orbit Supply, an example shop (store.ts) and its standalone runner (run.ts)
 public/subscribe.html  the subscriber's page
