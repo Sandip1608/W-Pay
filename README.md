@@ -23,7 +23,7 @@ address), and starts the API, the event poller, the dashboard and the hosted che
 | | |
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare: setup funds a testnet payer by itself. |
-| **Check it** | `npm run check` runs the typecheck, the linter and 64 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
+| **Check it** | `npm run check` runs the typecheck, the linter and 81 service tests without any network. `(cd contracts/treasury && cargo test)` runs the 14 contract tests. `npm run demo:e2e` makes a real testnet payment and payout and prints both transaction hashes. |
 | **On chain** | Treasury contract [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [Live on testnet](#live-on-testnet) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the Full Orbit submission period; the first commit is dated 25 December 2026. There is no earlier codebase behind it. |
 | **What is not real** | [What is real, what is demo-only](#what-is-real-what-is-demo-only) says exactly which parts are testnet conveniences. |
@@ -49,6 +49,8 @@ flowchart LR
   (`POST /api/deposit-addresses`), get a webhook per deposit, and sweep the lot in one payout.
 - **People who sell without writing code.** A payment link to paste in a chat, an email or a bio.
 - **APIs and AI agents.** Charge per request, either one payment per call or from a prepaid tab.
+- **Subscription businesses.** Each subscriber gets an address of their own; paying it renews them. Nothing
+  is ever pulled from a customer's wallet.
 
 Both solve the same problem today in one of two ways, and both hurt:
 
@@ -56,7 +58,7 @@ Both solve the same problem today in one of two ways, and both hurt:
 | --- | --- | --- | --- |
 | Customer must type something extra | Yes, the memo | No | **No** |
 | Deposit lost or stuck if they get it wrong | Yes — forgotten memos are a top support cost | No | **No — the id is inside the address** |
-| On-chain cost per customer | None | Account reserve + a key to guard | **None** |
+| Money locked per customer | None | 1 XLM reserve (1.5 with a USDC trustline) + a key to guard | **None; about 0.08 XLM in fees per paid invoice** ([measured](#what-it-costs)) |
 | Funds end up | One account | Scattered; must be swept from each | **One treasury, paid out per invoice** |
 | Works for contract (smart-wallet) treasuries | No | No | **Yes** |
 
@@ -144,7 +146,7 @@ from the signed webhook, not from the browser event. `/example-shop.html?invoice
 ## What the address-per-invoice design makes possible
 
 Every deposit event names the sender and the invoice id, and all funds sit in one contract the service can
-instruct. Six things follow that a memo field or a pile of per-customer accounts cannot do.
+instruct. Seven things follow that a memo field or a pile of per-customer accounts cannot do.
 
 ### 1. Mistaken payments refund themselves
 
@@ -273,6 +275,77 @@ only guarantees that the unspent part can go back to nobody but the funder.
 yet back to the customer: all of it or a part. It goes through the contract's `refund`, so it can only reach
 an address that paid that invoice.
 
+### 7. Subscriptions the subscriber pays into
+
+Card-style subscriptions need permission to pull money. On chain that means a standing allowance, which is
+exactly what users are told not to give. W-Pay turns it round: every subscriber gets a permanent `W...`
+address, and each payment of the price to it buys one more period.
+
+```bash
+curl -s localhost:3000/api/subscriptions -H "authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"customerRef":"user-7","asset":"USDC","price":"5","periodDays":30}'
+# → { "id", "payTo": "W...", "status": "PENDING", "paidThrough": null, "managePath": "/subscribe/<id>" }
+```
+
+- The subscriber saves the address in their wallet, or opens `/subscribe/<id>`: price, QR code, and the date
+  the subscription is paid until.
+- Paying while active extends from the current end. Paying after a lapse starts a new period at the time
+  of the payment, so nobody pays for days they did not have. Part payments add up; a payment of several
+  prices buys several periods.
+- The state is not stored. It is worked out from the deposits each time (`src/subscription.ts`), so it
+  cannot drift from what was paid.
+- The merchant gets a signed `subscription.paid` webhook with the new `paidThrough`, and checks
+  `GET /api/subscriptions/:id` (`active: true|false`) before serving the subscriber.
+- To cancel, the subscriber stops paying. There is nothing to revoke.
+
+Money received is paid out like a deposit address (`POST /api/invoices/:id/settle`). No webhook is sent at
+the moment a subscription lapses: check `active` when the subscriber next asks for something.
+
+## A shop that uses it
+
+`examples/store` is **Orbit Supply**, a small shop built the way a customer of W-Pay would build one. It
+knows W-Pay only by URL, API key and webhook secret:
+
+- prices in dollars, an invoice per order through the SDK, paid in XLM or USDC;
+- the embeddable pay button on the order page;
+- the licence key is released by the shop's own server, and only when a webhook with a valid signature
+  arrives. A forged or replayed webhook releases nothing new (`test/store.test.ts`);
+- a membership sold as a subscription, with a members-only page that asks W-Pay whether it is paid up.
+
+```bash
+npm run demo     # W-Pay on :3000
+npm run store    # the shop on :4020, signs itself up as a merchant
+```
+
+Set `DEMO_STORE=true` to serve the same shop from the W-Pay process at `/store` (what the hosted demo does).
+
+## What it costs
+
+`npm run compare:cost` reads the network's base reserve from Horizon and compares the three ways of telling
+customers apart. For 10,000 customers who each pay once (mainnet reserve of 0.5 XLM, 26 Dec 2026):
+
+| | Locked in reserves | Spent on fees | Keys to guard |
+| --- | --- | --- | --- |
+| Shared address + memo | 0 | 0 | 1 |
+| One account per customer | 10,000 XLM (15,000 with a USDC trustline) | 0.2 XLM | 10,000 |
+| **W-Pay** | **0** | **844 XLM** | **1** |
+
+W-Pay's cost is not zero, and it is spent rather than locked. An address is free to create and costs nothing
+if it is never paid. When it is paid, the operator pays the network for the treasury contract's own record of
+the deposit, which is what lets the contract enforce payouts and refunds. Fees charged on testnet for this
+contract:
+
+| Transaction | Fee | Example |
+| --- | --- | --- |
+| Record the first deposit to an address | 0.0834011 XLM | [`c4bcfebe…483c06c7`](https://stellar.expert/explorer/testnet/tx/c4bcfebeeb641be17426317c3b933cf3246de723dbfac4050d435b9c483c06c7) |
+| Record each later deposit to the same address | 0.0171482 XLM | [`51fdcfb3…8d130d14`](https://stellar.expert/explorer/testnet/tx/51fdcfb31f981f5aae8abc29a2eae48641932650e3ed8a13a8e715ff8d130d14) |
+| Pay out | 0.0009882 XLM | [`d428c9e5…453501b7`](https://stellar.expert/explorer/testnet/tx/d428c9e5fe384cf9e86316ffd3937fb4da6eb7f39a809ec3703edcd6453501b7) |
+
+So W-Pay ties up far less money for invoices and for customers who deposit now and then. For an address that
+takes many deposits the fees add up: past about 55 deposits per customer (84 with USDC) an account's locked
+reserve is the smaller number. Mainnet fees can differ from testnet's. The contract keeps three records alive for 90 days
+after a first deposit; whether a shorter period would cut the fee has not been measured.
+
 ## Live on testnet
 
 | What | Value |
@@ -302,6 +375,11 @@ an address that paid that invoice.
 | Payment to an address of no invoice, returned without ever being credited | [`317a2276…7cc90bc9`](https://stellar.expert/explorer/testnet/tx/317a2276607e1d8d591366e87960730ee6b1e5fb931007d014ba14bc7cc90bc9) |
 | **x402:** the official x402 client pays 0.01 USDC and gets its 200 in the same request | [`27cd20dc…d28763da`](https://stellar.expert/explorer/testnet/tx/27cd20dc259c98af8ace4e1b1e649f4de4cde8b8bec24dcbc33228cfd28763da) |
 | SDK: invoice paid, 0.4 XLM refunded on request, 1.1 XLM paid out | [`558c6e6b…5bd240d9`](https://stellar.expert/explorer/testnet/tx/558c6e6bf48c30252393a53185dd448e4790606dace5a66073a73cf05bd240d9) / [`48e93875…1bf617e5`](https://stellar.expert/explorer/testnet/tx/48e938755422ebdb408e154fb93310ff79fbfd6cf6c06328d28a8c6a1bf617e5) / [`08004f94…d817702a`](https://stellar.expert/explorer/testnet/tx/08004f943ca2539a6414a2183912b4b2b2ba08ab69bed157d549e1f0d817702a) |
+| **Subscription** (0.2 XLM per period): first payment, `PENDING` → `ACTIVE` | [`9003cfd4…a2437a9d`](https://stellar.expert/explorer/testnet/tx/9003cfd4b1744aa0f8cd8270fd8c7d1bd79e3ab2cec7d5b7ad6c2a76a2437a9d) |
+| Subscription: left to lapse, then 0.3 XLM sent: `LAPSED` → `ACTIVE`, 0.1 XLM carried towards the next period | [`453b6667…1a97f835`](https://stellar.expert/explorer/testnet/tx/453b66674e6fe8607eb1c16acb26b3e310321de31f86a85908d66ead1a97f835) |
+| Subscription: the 0.5 XLM received, paid out to the merchant | [`ed3b8e21…a29efe93`](https://stellar.expert/explorer/testnet/tx/ed3b8e216fc9a2949bf63dcb3ec01d7554f08d1ea604196c8f7eaafaa29efe93) |
+| **Example shop:** a $0.10 order paid as 0.868033 XLM; the shop released the licence key on the signed webhook | [`a75e36dd…ff3423f4`](https://stellar.expert/explorer/testnet/tx/a75e36ddc3adb9cd092e950f8a8983cc00f229a0974239202292217cff3423f4) |
+| Example shop: 0.5 XLM membership payment that opened the members-only page | [`64237c40…3b96eefb`](https://stellar.expert/explorer/testnet/tx/64237c402ea60dc49b912d430d26ef2e4f917f79dadfd339f1acdf9b3b96eefb) |
 
 Rows above the bold ones were made before the contract was upgraded to enforce payout rules; the address is
 the same.
@@ -418,6 +496,10 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 | `GET` | `/api/export/invoices.csv` | key | bookkeeping export: one row per invoice with amounts, fiat price and rate, payer, payment and payout transactions |
 | `POST` | `/api/deposit-addresses` | key | `{ customerRef, asset \| assetContractId, webhookUrl? }` → a permanent `W...` address for that customer |
 | `GET` | `/api/deposit-addresses?limit=` | key | addresses with total received, deposits, and what is not yet swept (sweep with `/api/invoices/:id/settle`) |
+| `POST` | `/api/subscriptions` | key | `{ customerRef, asset \| assetContractId, price, periodDays?, webhookUrl? }` → a subscription with `payTo`, `status`, `paidThrough`, `managePath` |
+| `GET` | `/api/subscriptions?limit=`, `/api/subscriptions/:id` | key | subscriptions with `active`, `paidThrough`, `credit`, payments and payouts |
+| `GET` | `/api/public/subscriptions/:id` | – | what the subscriber's page shows: plan, address, paid-until date |
+| `GET` | `/healthz` | – | liveness and the poller's position |
 | `POST` | `/api/payment-links` | key | `{ title, asset, amount \| (fiatAmount, fiatCurrency?), webhookUrl? }` → `{ url }` |
 | `GET` / `DELETE` | `/api/payment-links` , `/api/payment-links/:id` | key | list links with how often each was opened; switch one off |
 | `GET` | `/l/:id` | – | a payment link: creates the visitor's invoice and redirects to its checkout |
@@ -556,10 +638,11 @@ npm run demo:e2e    # real testnet round trip
 the HTTP API (API-key auth, merchant isolation, asset codes, expiry, splits, fiat pricing, CSV export,
 public checkout, QR, the 402 flow, the x402 challenge and what it refuses, deposit addresses, payment links,
 the whole life of a prepaid tab, merchant refunds, per-merchant webhook secrets, rate limiting, security
-headers, the health check, rate limits behind a trusted proxy), the SDK
+headers, the health check, rate limits behind a trusted proxy, subscriptions), the SDK
 against a running server, the
 wallet-payment relay (what it accepts and the six shapes it
-refuses), fiat-to-stroop conversion, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
+refuses), fiat-to-stroop conversion, subscription periods (early renewal, lapse, part payments), the example shop
+(forged, partial, paid and repeated webhooks), the cost model, refund rules, payout splitting and rounding, and the poller run against a local fake RPC: status
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
@@ -601,6 +684,12 @@ sdk/index.ts     TypeScript client: invoices, refunds, tabs, webhook verificatio
 examples/quickstart.ts  taking a payment with the SDK
 src/stellar.ts   CAP-84 W... utilities, amounts, testnet payer, wallet-signed payment build/inspect/relay
 src/rates.ts     fiat prices and fiat → stroop conversion
+src/subscription.ts  subscription state worked out from deposits
+src/http/routes/subscriptions.ts  subscription API
+src/cost.ts      on-chain cost model behind `npm run compare:cost`
+examples/store/  Orbit Supply, an example shop (store.ts) and its standalone runner (run.ts)
+public/subscribe.html  the subscriber's page
+scripts/compare-cost.ts  prints the cost comparison with the live base reserve
 src/db.ts        SQLite schema: merchants, invoices, events, deliveries, settlements, sync_state
 src/config.ts    env validation (zod) + JSON logger
 public/index.html  merchant dashboard (no build step)

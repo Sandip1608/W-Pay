@@ -29,14 +29,23 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
 - Invoices can be priced in USD or EUR and paid in XLM or USDC at a locked rate.
 - The same mechanism charges per API request: standard x402 for agents, and prepaid tabs that pay once and
   then serve thousands of requests without a transaction each.
+- Subscriptions the subscriber pays into: a permanent address per subscriber, each payment buys a period,
+  and nothing is ever pulled from a wallet. No allowance to grant, nothing to revoke.
 - A one-file TypeScript SDK, an embeddable pay button and CSV export for the merchant's side.
 
 **Who it is for.** Online shops and freelancers invoicing in stablecoins, marketplaces that split each sale,
-exchanges and apps that need a deposit address per customer, and API providers charging agents per call.
+exchanges and apps that need a deposit address per customer, subscription businesses, and API providers
+charging agents per call.
+
+**Proof it fits.** The repository includes Orbit Supply, a small shop built only on the public SDK, the pay
+button and signed webhooks, with a membership sold as a subscription. It runs on the hosted demo at `/store`.
+`npm run compare:cost` puts numbers on the alternative: 10,000 customers with an account each lock 10,000 XLM
+in reserves (15,000 with USDC); with W-Pay nothing is locked and about 844 XLM is spent on fees, measured on
+testnet. The README states where that advantage ends (customers with more than about 55 deposits each).
 
 **Status.** Runs on Stellar testnet. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. The README lists a testnet transaction for every
-feature above. 64 service tests and 14 contract tests run in CI. Everything was built during the submission
+feature above. 81 service tests and 14 contract tests run in CI. Everything was built during the submission
 period.
 
 ## Demo video plan (about three minutes)
@@ -49,8 +58,9 @@ period.
 | 1:10 | The transaction on Stellar Expert: `to_muxed_id` in the transfer event | This is CAP-84: one contract, the id names the invoice | Innovation |
 | 1:30 | Send too much, then pay an expired invoice | Both come back by themselves, with the refund transaction | Innovation |
 | 1:55 | Invoice with a split, click Pay out, one transaction with three recipients | The contract will only pay the recipients recorded for the invoice | Innovation |
-| 2:20 | `npm run agent:x402`, then the prepaid tab page | The same addresses charge agents per request | Market fit |
-| 2:45 | `npm run check` passing, CI page, the judges table in the README | Tested, linted, one command to run | Code quality |
+| 2:15 | `/store`: buy the star map, pay, licence key appears; then Join and the subscriber page | A real shop on the public SDK; subscriptions with nothing pulled from the wallet | Market fit, innovation |
+| 2:35 | `npm run agent:x402` and `npm run compare:cost` | Agents pay per request; 10,000 XLM of reserves not locked | Market fit |
+| 2:50 | `npm run check` passing, CI page, the judges table in the README | Tested, linted, one command to run | Code quality |
 
 Record against the hosted demo so the URL in the video is the one judges can open.
 
@@ -60,4 +70,5 @@ Record against the hosted demo so the URL in the video is the one judges can ope
 - [ ] Hosted demo is up and its URL is at the top of the README and in the DoraHacks entry.
 - [ ] Video is uploaded and linked in both places.
 - [ ] `npm run check` and the CI run on `main` are green.
+- [ ] `DEMO_STORE=true` is set on the host and `/store` opens.
 - [ ] Create one invoice of each kind on the hosted demo so the dashboard is not empty when a judge opens it.
