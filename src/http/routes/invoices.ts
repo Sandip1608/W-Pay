@@ -32,6 +32,7 @@ export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
       webhookUrl: body.webhookUrl,
       expiresInMinutes: body.expiresInMinutes,
       splits: body.splits,
+      derived: body.derived,
     });
     res.status(201).json(invoiceDto(row));
   });

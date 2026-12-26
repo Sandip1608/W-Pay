@@ -28,6 +28,7 @@ export const accountsRoutes = (app: Router, ctx: AppContext): void => {
       orderRef: body.customerRef,
       assetContractId: resolveAsset(body.asset, body.assetContractId),
       webhookUrl: body.webhookUrl,
+      derived: body.derived,
     });
     res.status(201).json(depositDto(row));
   });

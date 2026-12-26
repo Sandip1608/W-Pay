@@ -17,17 +17,20 @@ export const merchantsRoutes = (app: Router, ctx: AppContext): void => {
     const apiKey = `wpay_${crypto.randomBytes(24).toString("base64url")}`;
     // Signs this merchant's webhooks. Like the API key it is shown once, here.
     const webhookSecret = `whsec_${crypto.randomBytes(24).toString("base64url")}`;
+    // Lets the merchant compute invoice addresses without calling this server. Also shown once.
+    const addressKey = `wak_${crypto.randomBytes(32).toString("base64url")}`;
     db.insertMerchant({
       id,
       name: body.name,
       api_key_hash: hashKey(apiKey),
       payout_address: body.payoutAddress,
       webhook_secret: webhookSecret,
+      address_key: addressKey,
     });
     const row = db.getMerchant(id);
     if (!row) throw new ApiError(500, "INTERNAL_ERROR", "merchant could not be created");
     log("info", "merchant created", { merchantId: id, name: row.name });
-    res.status(201).json({ ...toMerchantDto(row), apiKey, webhookSecret });
+    res.status(201).json({ ...toMerchantDto(row), apiKey, webhookSecret, addressKey });
   });
 
   app.get("/api/merchants/me", (req, res) => {

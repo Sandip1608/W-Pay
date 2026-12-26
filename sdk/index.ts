@@ -31,6 +31,8 @@ export interface CreateInvoiceInput {
   webhookUrl?: string;
   /** After this many minutes payments are refunded to the sender. */
   expiresInMinutes?: number;
+  /** Use the address `deriveAddress` gives for this `orderRef` instead of a random one. */
+  derived?: boolean;
   splits?: Split[];
 }
 
@@ -188,7 +190,7 @@ export class WPay {
   }
 
   /** A permanent address for one customer: every payment to it is credited to that customer. */
-  createDepositAddress(input: { customerRef: string; asset?: string; webhookUrl?: string }): Promise<Invoice> {
+  createDepositAddress(input: { customerRef: string; asset?: string; webhookUrl?: string; derived?: boolean }): Promise<Invoice> {
     return this.call("POST", "/api/deposit-addresses", input);
   }
 
@@ -238,6 +240,77 @@ export class WPay {
     };
   }
 }
+
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const crc16 = (data: Uint8Array): number => {
+  let crc = 0;
+  for (const byte of data) {
+    crc ^= byte << 8;
+    for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc;
+};
+const b32encode = (data: Uint8Array): string => {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of data) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  return bits > 0 ? out + B32[(value << (5 - bits)) & 31] : out;
+};
+const b32decode = (text: string): Uint8Array => {
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of text) {
+    const v = B32.indexOf(ch);
+    if (v < 0) throw new WPayError(400, "INVALID_CONTRACT_ID", "not a Stellar address");
+    value = (value << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Uint8Array.from(out);
+};
+/** Stellar strkey: base32(version byte, payload, CRC16-XModem of both, low byte first). */
+const strkey = (version: number, payload: Uint8Array): string => {
+  const body = Uint8Array.from([version, ...payload]);
+  const crc = crc16(body);
+  return b32encode(Uint8Array.from([...body, crc & 255, crc >>> 8]));
+};
+const VERSION_CONTRACT = 2 << 3; // C...
+const VERSION_MUXED_CONTRACT = 22 << 3; // W... (CAP-84)
+
+/**
+ * The payment address for an order, computed here with no call to the W-Pay server: use it to
+ * print invoices in bulk, or to keep issuing addresses while the server is unreachable. Register
+ * the same reference with `createInvoice({ ..., derived: true })` (or `createDepositAddress`)
+ * before the customer pays: a payment to an address the server does not know yet is sent back.
+ *
+ * `treasuryContractId` is the server's treasury (`GET /api/config`); `addressKey` ("wak_...") is
+ * shown once at signup. Keep it secret: it is what stops others from predicting your addresses.
+ */
+export const deriveAddress = (input: { treasuryContractId: string; addressKey: string; orderRef: string }): { wAddress: string; muxedId: string } => {
+  const raw = b32decode(input.treasuryContractId);
+  const contract = raw.subarray(1, 33);
+  if (raw.length !== 35 || raw[0] !== VERSION_CONTRACT || strkey(VERSION_CONTRACT, contract) !== input.treasuryContractId) {
+    throw new WPayError(400, "INVALID_CONTRACT_ID", "treasuryContractId must be a valid C... contract address");
+  }
+  const mac = createHmac("sha256", input.addressKey).update(`${input.treasuryContractId}\n${input.orderRef.trim()}`).digest();
+  let id = mac.readBigUInt64BE(0);
+  if (id === 0n) id = 1n;
+  const idBytes = Buffer.alloc(8);
+  idBytes.writeBigUInt64BE(id);
+  return { wAddress: strkey(VERSION_MUXED_CONTRACT, Uint8Array.from([...contract, ...idBytes])), muxedId: id.toString() };
+};
 
 /**
  * True when `signature` (the `X-Signature-256` header) is the HMAC-SHA256 of the RAW request body

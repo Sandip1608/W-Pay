@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { deriveAddress } from "../sdk";
 import { loadConfig } from "../src/config";
 import { createApp } from "../src/server";
 
@@ -397,6 +398,55 @@ test("subscriptions: a permanent address with a price per period, kept apart fro
   const page = await call("GET", `/subscribe/${sub.id}`);
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
+});
+
+test("derived addresses: the merchant computes the address offline and the server arrives at the same one", async () => {
+  const signupBody = { name: "Bulk Invoicer", payoutAddress: Keypair.random().publicKey() };
+  const m = (await call("POST", "/api/merchants", signupBody)).json as { apiKey: string; addressKey: string };
+  assert.match(m.addressKey, /^wak_[A-Za-z0-9_-]{43}$/);
+  assert.equal((await call("GET", "/api/merchants/me", undefined, m.apiKey)).json.addressKey, undefined);
+
+  // Computed before the server has heard of the order.
+  const offline = deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "INV-2027-0042" });
+  const inv = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "INV-2027-0042", asset: "XLM", expectedAmount: "3", derived: true },
+    m.apiKey,
+  );
+  assert.equal(inv.status, 201);
+  assert.deepEqual([inv.json.wAddress, inv.json.muxedId], [offline.wAddress, offline.muxedId]);
+
+  // The reference fixes the address, so it can be registered once.
+  const again = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "INV-2027-0042", asset: "XLM", expectedAmount: "3", derived: true },
+    m.apiKey,
+  );
+  assert.deepEqual([again.status, again.json.code], [409, "ADDRESS_IN_USE"]);
+  // Without `derived` the same reference still gets a random address, as before.
+  const random = await call("POST", "/api/invoices", { orderRef: "INV-2027-0042", asset: "XLM", expectedAmount: "3" }, m.apiKey);
+  assert.equal(random.status, 201);
+  assert.notEqual(random.json.wAddress, offline.wAddress);
+
+  // Another merchant with the same reference gets another address: the key differs.
+  const other = (await call("POST", "/api/merchants", { ...signupBody, name: "Other" })).json as { apiKey: string; addressKey: string };
+  const theirs = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "INV-2027-0042", asset: "XLM", expectedAmount: "3", derived: true },
+    other.apiKey,
+  );
+  assert.equal(theirs.status, 201);
+  assert.notEqual(theirs.json.wAddress, offline.wAddress);
+
+  // A customer's permanent deposit address can be derived the same way.
+  const dep = await call("POST", "/api/deposit-addresses", { customerRef: "user-9001", asset: "USDC", derived: true }, m.apiKey);
+  assert.equal(
+    dep.json.wAddress,
+    deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "user-9001" }).wAddress,
+  );
 });
 
 test("deposit addresses: permanent per customer, listed apart from invoices, owned by one merchant", async () => {

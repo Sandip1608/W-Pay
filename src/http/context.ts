@@ -4,6 +4,7 @@ import type { Request } from "express";
 import { createBook } from "../book";
 import { type Config, log } from "../config";
 import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
+import { derivedMuxedId } from "../derive";
 import { createPoller } from "../poller";
 import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
 import { createRefunder, invoiceRefundStroops } from "../refund";
@@ -179,6 +180,8 @@ export const createContext = (config: Config) => {
       webhookUrl?: string | null;
       expiresInMinutes?: number;
       splits?: Split[];
+      /** Take the id from the merchant's address key and `orderRef` instead of drawing a random one. */
+      derived?: boolean;
     },
   ): Promise<InvoiceRow> => {
     const kind = p.kind ?? "invoice";
@@ -205,9 +208,16 @@ export const createContext = (config: Config) => {
     }
 
     const id = crypto.randomUUID();
+    let derivedId: bigint | undefined;
+    if (p.derived) {
+      const key = db.getMerchant(merchantId)?.address_key;
+      if (!key)
+        throw new ApiError(409, "NO_ADDRESS_KEY", "this merchant account predates derived addresses: sign up again to get an address key");
+      derivedId = derivedMuxedId(key, config.TREASURY_CONTRACT_ID, p.orderRef);
+    }
     // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
     for (let attempt = 0; attempt < 5; attempt++) {
-      const muxedId = crypto.randomBytes(8).readBigUInt64BE();
+      const muxedId = derivedId ?? crypto.randomBytes(8).readBigUInt64BE();
       if (muxedId === 0n) continue;
       try {
         db.insertInvoice({
@@ -227,7 +237,12 @@ export const createContext = (config: Config) => {
           splits: p.splits?.length ? JSON.stringify(p.splits) : null,
         });
       } catch (err) {
-        if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") continue;
+        if (err instanceof Error && "code" in err && err.code === "SQLITE_CONSTRAINT_UNIQUE") {
+          // A derived address is fixed by its reference: the same reference cannot be registered twice.
+          if (derivedId !== undefined)
+            throw new ApiError(409, "ADDRESS_IN_USE", "the address derived from this reference is already registered: use a new reference");
+          continue;
+        }
         throw err;
       }
       const row = db.getInvoice(id);

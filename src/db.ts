@@ -63,6 +63,8 @@ export interface MerchantRow {
   payout_address: string;
   /** Signs this merchant's webhooks. NULL on merchants created before per-merchant secrets. */
   webhook_secret: string | null;
+  /** Secret the merchant's derived addresses are computed from. NULL on merchants created before them. */
+  address_key: string | null;
   created_at: string;
 }
 
@@ -336,6 +338,7 @@ export const openDb = (dbPath: string) => {
   if (!invoiceCols.some((c) => c.name === "terms")) sql.exec("ALTER TABLE invoices ADD COLUMN terms TEXT");
   const merchantCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('merchants')").all();
   if (!merchantCols.some((c) => c.name === "webhook_secret")) sql.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
+  if (!merchantCols.some((c) => c.name === "address_key")) sql.exec("ALTER TABLE merchants ADD COLUMN address_key TEXT");
   // Refunds asked for by a merchant are not tied to one deposit: older databases required one.
   const refundEvent = sql
     .prepare<[], { name: string; notnull: number }>("SELECT name, \"notnull\" FROM pragma_table_info('refunds')")
@@ -386,7 +389,7 @@ export const openDb = (dbPath: string) => {
     useLink: sql.prepare("UPDATE payment_links SET uses = uses + 1 WHERE id = ?"),
     deactivateLink: sql.prepare("UPDATE payment_links SET active = 0 WHERE id = ? AND merchant_id = ?"),
     insertMerchant: sql.prepare(
-      "INSERT INTO merchants (id, name, api_key_hash, payout_address, webhook_secret, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO merchants (id, name, api_key_hash, payout_address, webhook_secret, address_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     ),
     insertCredit: sql.prepare("INSERT OR IGNORE INTO chain_credits (event_id, invoice_id, created_at, updated_at) VALUES (?, ?, ?, ?)"),
     creditByEvent: sql.prepare<[string], CreditRow>("SELECT * FROM chain_credits WHERE event_id = ?"),
@@ -469,8 +472,12 @@ export const openDb = (dbPath: string) => {
     close: () => sql.close(),
     transaction: <T>(fn: () => T): T => sql.transaction(fn)(),
 
-    insertMerchant: (m: Pick<MerchantRow, "id" | "name" | "api_key_hash" | "payout_address"> & { webhook_secret?: string | null }) =>
-      stmts.insertMerchant.run(m.id, m.name, m.api_key_hash, m.payout_address, m.webhook_secret ?? null, now()),
+    insertMerchant: (
+      m: Pick<MerchantRow, "id" | "name" | "api_key_hash" | "payout_address"> & {
+        webhook_secret?: string | null;
+        address_key?: string | null;
+      },
+    ) => stmts.insertMerchant.run(m.id, m.name, m.api_key_hash, m.payout_address, m.webhook_secret ?? null, m.address_key ?? null, now()),
 
     /** Queues a deposit for attestation to the treasury contract. Idempotent per event. */
     insertCredit: (eventId: string, invoiceId: string) => {

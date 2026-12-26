@@ -54,6 +54,8 @@ export const createInvoiceSchema = z.object({
     .transform((v) => v.toUpperCase())
     .refine((v): v is FiatCurrency => (FIAT_CURRENCIES as readonly string[]).includes(v), `must be one of ${FIAT_CURRENCIES.join(", ")}`)
     .optional(),
+  // Use the address the merchant can compute from `orderRef` and its address key, instead of a random one.
+  derived: z.boolean().optional(),
   webhookUrl: z
     .url({ protocol: /^https?$/ })
     .max(2000)
@@ -98,6 +100,7 @@ const assetFields = {
 export const createDepositAddressSchema = z.object({
   customerRef: z.string().trim().min(1).max(120),
   ...assetFields,
+  derived: createInvoiceSchema.shape.derived,
   webhookUrl: createInvoiceSchema.shape.webhookUrl,
 });
 
