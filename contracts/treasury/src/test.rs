@@ -277,3 +277,173 @@ fn upgrade_requires_admin() {
     let hash = BytesN::from_array(&f.env, &[7; 32]);
     assert!(f.treasury.try_upgrade(&hash).is_err());
 }
+
+const DAY_SECONDS: u64 = 24 * 3600;
+
+fn at(f: &Fixture, seconds: u64) {
+    use soroban_sdk::testutils::Ledger as _;
+    f.env.ledger().with_mut(|l| l.timestamp = seconds);
+}
+
+/// Calls `reclaim` signed by `who` alone: no operator, no admin.
+fn reclaim_as(f: &Fixture, who: &Address, id: u64) -> Result<i128, Error> {
+    let result = f
+        .treasury
+        .mock_auths(&[MockAuth {
+            address: who,
+            invoke: &MockAuthInvoke {
+                contract: &f.treasury.address,
+                fn_name: "reclaim",
+                args: (id, who.clone()).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_reclaim(&id, who);
+    match result {
+        Ok(Ok(amount)) => Ok(amount),
+        Err(Ok(error)) => Err([Error::NotRefundable, Error::OperatorActive, Error::UnknownInvoice]
+            .into_iter()
+            .find(|known| error == soroban_sdk::Error::from_contract_error(*known as u32))
+            .unwrap_or_else(|| panic!("unexpected contract error: {error:?}"))),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+#[test]
+fn a_payer_cannot_reclaim_while_the_operator_is_alive() {
+    let f = setup();
+    at(&f, 1_000_000);
+    assert_eq!(f.treasury.reclaim_after(), 14 * DAY_SECONDS);
+    f.credit(7, 100, 1);
+    assert_eq!(f.treasury.last_seen(), 1_000_000);
+    // One second short of fourteen days of silence.
+    at(&f, 1_000_000 + 14 * DAY_SECONDS - 1);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::OperatorActive));
+    assert_eq!(f.token.balance(&f.payer), 0);
+}
+
+#[test]
+fn after_the_silence_a_payer_takes_back_exactly_what_it_paid_with_only_its_own_signature() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit(7, 100, 1);
+    at(&f, 1_000_000 + 14 * DAY_SECONDS);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(100));
+    assert_eq!(f.token.balance(&f.payer), 100);
+    assert_eq!(f.treasury.allocated(&f.token.address), 0);
+    let invoice = f.treasury.invoice(&7).unwrap();
+    assert_eq!((invoice.credited, invoice.paid_out, invoice.refunded), (100, 0, 100));
+    assert_eq!(f.treasury.paid_by(&7, &f.payer), 0);
+    // Nothing is left to take a second time.
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::NotRefundable));
+    assert_eq!(f.token.balance(&f.payer), 100);
+}
+
+#[test]
+fn reclaim_reaches_only_the_callers_own_payment_and_only_what_the_invoice_still_holds() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit(7, 100, 1);
+    f.treasury.mock_all_auths().settle(&7, &60);
+    at(&f, 1_000_000 + 30 * DAY_SECONDS);
+    // Someone who never paid this invoice gets nothing, even though it still holds 40.
+    let stranger = Address::generate(&f.env);
+    assert_eq!(reclaim_as(&f, &stranger, 7), Err(Error::NotRefundable));
+    assert_eq!(reclaim_as(&f, &stranger, 999), Err(Error::UnknownInvoice));
+    // The payer paid 100, but 60 already went to the recipients: 40 comes back.
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(40));
+    assert_eq!(f.token.balance(&f.payer), 40);
+    assert_eq!(f.token.balance(&f.treasury.address), 1_000 - 60 - 40);
+}
+
+#[test]
+fn reclaim_needs_the_payers_signature() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit(7, 100, 1);
+    at(&f, 1_000_000 + 30 * DAY_SECONDS);
+    // A stranger asks for the payer's money to be sent to the payer: still refused without the payer.
+    let stranger = Address::generate(&f.env);
+    let forged = f
+        .treasury
+        .mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &f.treasury.address,
+                fn_name: "reclaim",
+                args: (7_u64, f.payer.clone()).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_reclaim(&7, &f.payer);
+    assert!(forged.is_err());
+    assert_eq!(f.token.balance(&f.payer), 0);
+}
+
+#[test]
+fn any_operator_activity_or_a_heartbeat_closes_the_door_again() {
+    let f = setup();
+    at(&f, 1_000_000);
+    f.credit(7, 100, 1);
+    // Thirteen days later the operator credits another invoice: the clock starts again.
+    at(&f, 1_000_000 + 13 * DAY_SECONDS);
+    f.credit(8, 50, 2);
+    assert_eq!(f.treasury.last_seen(), 1_000_000 + 13 * DAY_SECONDS);
+    at(&f, 1_000_000 + 20 * DAY_SECONDS);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::OperatorActive));
+    // A heartbeat alone does the same, with nothing else to do.
+    at(&f, 1_000_000 + 26 * DAY_SECONDS);
+    f.treasury.mock_all_auths().heartbeat();
+    at(&f, 1_000_000 + 39 * DAY_SECONDS);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::OperatorActive));
+    at(&f, 1_000_000 + 40 * DAY_SECONDS);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Ok(100));
+}
+
+#[test]
+fn a_busy_operator_is_never_counted_as_silent() {
+    let f = setup();
+    f.treasury.mock_all_auths().set_reclaim_after(&800);
+    at(&f, 1_000_000);
+    f.credit(7, 100, 1);
+    // A call every 90 seconds for an hour: the record is refreshed often enough (every 100 s at
+    // most) that 800 seconds of "silence" never builds up.
+    for step in 1..=40_u64 {
+        at(&f, 1_000_000 + step * 90);
+        f.credit(100 + step, 1, (step + 10) as u8);
+        assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::OperatorActive));
+        assert!(1_000_000 + step * 90 - f.treasury.last_seen() < 100 + 90);
+    }
+}
+
+#[test]
+fn a_treasury_whose_operator_was_never_recorded_is_not_treated_as_abandoned() {
+    let f = setup();
+    at(&f, 500 * DAY_SECONDS);
+    assert_eq!(f.treasury.last_seen(), 0);
+    assert_eq!(reclaim_as(&f, &f.payer, 7), Err(Error::OperatorActive));
+}
+
+#[test]
+fn only_the_admin_sets_the_period_and_only_within_bounds() {
+    let f = setup();
+    f.treasury.mock_all_auths().set_reclaim_after(&3_600);
+    assert_eq!(f.treasury.reclaim_after(), 3_600);
+    assert!(f.treasury.mock_all_auths().try_set_reclaim_after(&299).is_err());
+    assert!(f.treasury.mock_all_auths().try_set_reclaim_after(&(90 * DAY_SECONDS + 1)).is_err());
+    let stranger = Address::generate(&f.env);
+    let forged = f
+        .treasury
+        .mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &f.treasury.address,
+                fn_name: "set_reclaim_after",
+                args: (300_u64,).into_val(&f.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_set_reclaim_after(&300);
+    assert!(forged.is_err());
+    assert_eq!(f.treasury.reclaim_after(), 3_600);
+}

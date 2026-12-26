@@ -12,6 +12,11 @@
 //!     that address paid;
 //!   * and nothing else: `withdraw` reaches only money that is not credited to any invoice.
 //!
+//! And if the operator goes silent, payers are not stuck: once no operator call has been seen for
+//! `reclaim_after` seconds, anyone who paid an invoice can take back, by themselves, what they paid
+//! and the invoice still holds (`reclaim`). An operator that is alive closes that door again just by
+//! working, so it cannot be used against a merchant who is being paid normally.
+//!
 //! What stays trusted: the operator's attestation of *which* deposit belongs to which invoice
 //! (anyone can check it against the token's transfer events, which carry `to_muxed_id`), and the
 //! admin's `upgrade`, which can replace this code.
@@ -26,6 +31,10 @@ const TTL_THRESHOLD: u32 = 30 * DAY;
 const TTL_EXTEND_TO: u32 = 90 * DAY;
 const BPS: i128 = 10_000;
 const MAX_RECIPIENTS: u32 = 6;
+/// Silence after which payers may reclaim, unless the admin chose another period.
+const RECLAIM_AFTER_DEFAULT: u64 = 14 * 24 * 3600;
+const RECLAIM_AFTER_MIN: u64 = 300;
+const RECLAIM_AFTER_MAX: u64 = 90 * 24 * 3600;
 
 #[contracttype]
 enum DataKey {
@@ -38,6 +47,10 @@ enum DataKey {
     Payer(u64, Address),
     /// Deposit references already credited, so an attestation can be retried safely.
     Seen(BytesN<32>),
+    /// Ledger time of the operator's last sign of life.
+    LastSeen,
+    /// Seconds of operator silence after which payers may reclaim.
+    ReclaimAfter,
 }
 
 /// On-chain record of one invoice: who gets paid, and how much has moved.
@@ -68,6 +81,9 @@ pub enum Error {
     ExceedsAvailable = 6,
     /// The address did not pay this invoice, or not that much.
     NotRefundable = 7,
+    /// The operator has been seen recently: payers cannot reclaim, the operator refunds.
+    OperatorActive = 8,
+    InvalidPeriod = 9,
 }
 
 #[contractevent]
@@ -88,6 +104,14 @@ pub struct Settled {
 
 #[contractevent]
 pub struct Refunded {
+    #[topic]
+    pub id: u64,
+    pub to: Address,
+    pub amount: i128,
+}
+
+#[contractevent]
+pub struct Reclaimed {
     #[topic]
     pub id: u64,
     pub to: Address,
@@ -131,6 +155,47 @@ fn store(env: &Env, id: u64, invoice: &Invoice) {
     let key = DataKey::Invoice(id);
     env.storage().persistent().set(&key, invoice);
     keep(env, &key);
+}
+
+fn reclaim_after_of(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::ReclaimAfter)
+        .unwrap_or(RECLAIM_AFTER_DEFAULT)
+}
+
+/// Records that the operator is alive. Called by everything the operator does. To keep ordinary
+/// calls cheap it writes only when the last record is getting old, long before payers could act.
+fn touch(env: &Env) {
+    let now = env.ledger().timestamp();
+    let last: Option<u64> = env.storage().instance().get(&DataKey::LastSeen);
+    let stale = match last {
+        Some(seen) => now.saturating_sub(seen) >= reclaim_after_of(env) / 8,
+        None => true,
+    };
+    if stale {
+        env.storage().instance().set(&DataKey::LastSeen, &now);
+    }
+}
+
+/// Moves `amount` of invoice `id` back to `to`, an address that paid it, and updates every record.
+fn pay_back(env: &Env, id: u64, to: &Address, amount: i128, mut invoice: Invoice) {
+    let payer = DataKey::Payer(id, to.clone());
+    let paid: i128 = env.storage().persistent().get(&payer).unwrap_or(0);
+    if amount > paid {
+        panic_with_error!(env, Error::NotRefundable);
+    }
+    env.storage().persistent().set(&payer, &(paid - amount));
+    keep(env, &payer);
+
+    invoice.refunded += amount;
+    store(env, id, &invoice);
+    set_allocated(
+        env,
+        &invoice.token,
+        allocated_of(env, &invoice.token) - amount,
+    );
+    token::Client::new(env, &invoice.token).transfer(&env.current_contract_address(), to, &amount);
 }
 
 fn check_terms(env: &Env, recipients: &Vec<(Address, u32)>) {
@@ -208,6 +273,7 @@ impl Treasury {
         reference: BytesN<32>,
     ) -> bool {
         Self::operator(env.clone()).require_auth();
+        touch(&env);
         env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
@@ -267,6 +333,7 @@ impl Treasury {
     /// shares, in one transaction. There is no way to name a different destination.
     pub fn settle(env: Env, id: u64, amount: i128) {
         Self::operator(env.clone()).require_auth();
+        touch(&env);
         let mut invoice = load(&env, id);
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
@@ -306,40 +373,86 @@ impl Treasury {
     /// paid this invoice; it can never get back more than it paid.
     pub fn refund(env: Env, id: u64, to: Address, amount: i128) {
         Self::operator(env.clone()).require_auth();
-        let mut invoice = load(&env, id);
+        touch(&env);
+        let invoice = load(&env, id);
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
         }
         if amount > invoice.credited - invoice.paid_out - invoice.refunded {
             panic_with_error!(&env, Error::ExceedsAvailable);
         }
-        let payer = DataKey::Payer(id, to.clone());
-        let paid: i128 = env.storage().persistent().get(&payer).unwrap_or(0);
-        if amount > paid {
+        pay_back(&env, id, &to, amount, invoice);
+        Refunded { id, to, amount }.publish(&env);
+    }
+
+    /// The operator's sign of life, for times when there is nothing else to do.
+    pub fn heartbeat(env: Env) {
+        Self::operator(env.clone()).require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::LastSeen, &env.ledger().timestamp());
+        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+
+    /// Ledger time of the operator's last recorded sign of life; 0 if there has been none.
+    pub fn last_seen(env: Env) -> u64 {
+        env.storage().instance().get(&DataKey::LastSeen).unwrap_or(0)
+    }
+
+    /// Seconds of operator silence after which payers may reclaim.
+    pub fn reclaim_after(env: Env) -> u64 {
+        reclaim_after_of(&env)
+    }
+
+    /// Admin-only: change that period, between five minutes and ninety days.
+    pub fn set_reclaim_after(env: Env, seconds: u64) {
+        Self::admin(env.clone()).require_auth();
+        if !(RECLAIM_AFTER_MIN..=RECLAIM_AFTER_MAX).contains(&seconds) {
+            panic_with_error!(&env, Error::InvalidPeriod);
+        }
+        env.storage().instance().set(&DataKey::ReclaimAfter, &seconds);
+    }
+
+    /// A payer takes back what it paid into invoice `id` and the invoice still holds. Needs no
+    /// operator and no admin, only the payer's own signature, and works only once the operator
+    /// has shown no sign of life for `reclaim_after` seconds. Returns the amount sent back.
+    pub fn reclaim(env: Env, id: u64, payer: Address) -> i128 {
+        payer.require_auth();
+        let last: Option<u64> = env.storage().instance().get(&DataKey::LastSeen);
+        let silent_for = match last {
+            Some(seen) => env.ledger().timestamp().saturating_sub(seen),
+            // No record at all means the operator has not been watched yet, not that it is gone.
+            None => 0,
+        };
+        if silent_for < reclaim_after_of(&env) {
+            panic_with_error!(&env, Error::OperatorActive);
+        }
+        let invoice = load(&env, id);
+        let available = invoice.credited - invoice.paid_out - invoice.refunded;
+        let paid: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Payer(id, payer.clone()))
+            .unwrap_or(0);
+        let amount = if paid < available { paid } else { available };
+        if amount <= 0 {
             panic_with_error!(&env, Error::NotRefundable);
         }
-        env.storage().persistent().set(&payer, &(paid - amount));
-        keep(&env, &payer);
-
-        invoice.refunded += amount;
-        store(&env, id, &invoice);
-        set_allocated(
-            &env,
-            &invoice.token,
-            allocated_of(&env, &invoice.token) - amount,
-        );
-        token::Client::new(&env, &invoice.token).transfer(
-            &env.current_contract_address(),
-            &to,
-            &amount,
-        );
-        Refunded { id, to, amount }.publish(&env);
+        pay_back(&env, id, &payer, amount, invoice);
+        Reclaimed {
+            id,
+            to: payer,
+            amount,
+        }
+        .publish(&env);
+        amount
     }
 
     /// Operator moves money that is NOT credited to any invoice: deposits to an unknown id, in
     /// the wrong asset or after expiry are returned this way. Credited money is out of reach.
     pub fn withdraw(env: Env, token: Address, to: Address, amount: i128) {
         Self::operator(env.clone()).require_auth();
+        touch(&env);
         if amount <= 0 {
             panic_with_error!(&env, Error::InvalidAmount);
         }
