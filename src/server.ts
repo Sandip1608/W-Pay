@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "express";
+import { createStore, signUpStore } from "../examples/store/store";
 import { type Config, loadConfig, log } from "./config";
 import { createContext } from "./http/context";
 import { ApiError, errorHandler } from "./http/errors";
@@ -22,6 +23,28 @@ export const createApp = (config: Config) => {
   app.disable("x-powered-by");
   if (config.TRUST_PROXY > 0) app.set("trust proxy", config.TRUST_PROXY);
   app.use(securityHeaders);
+
+  // The example shop, mounted on the same host so a hosted demo needs one process. It still uses
+  // this server only the way an outside merchant would: over HTTP, with its own key and webhooks.
+  // It goes first because, like any webhook receiver, it must read the raw request body.
+  let listeningOn: number | undefined;
+  if (config.DEMO_STORE) {
+    const self = (): string => `http://127.0.0.1:${listeningOn ?? config.PORT}`;
+    app.use(
+      "/store",
+      createStore({
+        get wpayUrl() {
+          return self();
+        },
+        wpayPublicUrl: "",
+        get selfUrl() {
+          return `${self()}/store`;
+        },
+        basePath: "/store",
+        credentials: () => signUpStore(self()),
+      }),
+    );
+  }
 
   // Order matters: the demo webhook reads the raw body, so `system` installs the JSON parser itself.
   systemRoutes(app, ctx);
@@ -63,6 +86,7 @@ export const createApp = (config: Config) => {
       new Promise((resolve, reject) => {
         const s = app.listen(config.PORT, config.HOST, () => {
           const addr = s.address();
+          listeningOn = typeof addr === "object" && addr ? addr.port : config.PORT;
           webhooks.resumePending();
           ctx.book.resumePending();
           refunder.resumeQueued();

@@ -63,6 +63,11 @@ const envSchema = z.object({
   // Reverse proxies in front of the service (0 = none). Behind a hosting platform's proxy set it to 1,
   // otherwise every visitor shares the proxy's address and with it one rate-limit bucket.
   TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  // Serve the example shop (examples/store) under /store, as a customer of this very server.
+  DEMO_STORE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
   WEBHOOK_SECRET: z.string().min(1).default("dev-secret"),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),

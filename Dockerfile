@@ -20,6 +20,7 @@ COPY src ./src
 COPY sdk ./sdk
 COPY public ./public
 COPY scripts ./scripts
+COPY examples ./examples
 
 # SQLite lives here; mount a volume on it to keep invoices across restarts.
 RUN mkdir -p /app/data && chown -R node:node /app/data
