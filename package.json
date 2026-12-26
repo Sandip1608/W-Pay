@@ -14,6 +14,7 @@
     "agent:402": "tsx scripts/agent-402.ts",
     "agent:tab": "tsx scripts/agent-tab.ts",
     "agent:x402": "tsx scripts/agent-x402.ts",
+    "store": "tsx examples/store/run.ts",
     "treasury:deploy": "tsx scripts/treasury.ts deploy",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
