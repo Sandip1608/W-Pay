@@ -90,6 +90,7 @@
     <h1><span>W</span>-Pay</h1>
     <div class="tagline">One treasury contract, unlimited invoice addresses. Stellar Protocol 30 · CAP-84 · testnet.</div>
     <a href="/paywall.html" style="font-size:13px;white-space:nowrap">Pay-per-request demo ↗</a>
+    <a href="/store/" id="storeLink" style="font-size:13px;white-space:nowrap" hidden>Example shop ↗</a>
     <div class="sync" title="getEvents poller"><i class="dot" id="dot"></i><span id="sync">connecting…</span></div>
   </header>
 
@@ -444,6 +445,7 @@ const refresh = async () => {
     const firstLoad = !cfg;
     cfg = c;
     renderSync(c.poller);
+    $("storeLink").hidden = !c.demoStore;
     $("treasury").textContent = c.treasuryContractId;
     if (apiKey && !merchant) { try { merchant = await api("/api/merchants/me"); } catch { /* key no longer valid: fall through to signup */ } }
     $("signup").hidden = Boolean(merchant);
