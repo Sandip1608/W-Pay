@@ -1,7 +1,14 @@
 import type { Book } from "./book";
 import { type Config, log } from "./config";
 import type { Db, RefundRow } from "./db";
-import { fromStroops, StellarError, submitTreasuryRefund, submitTreasuryWithdraw } from "./stellar";
+import {
+  depositReference,
+  fromStroops,
+  StellarError,
+  submitTreasuryGiveBack,
+  submitTreasuryRefund,
+  submitTreasuryWithdraw,
+} from "./stellar";
 import type { WebhookDispatcher } from "./webhook";
 
 /** Refunds paid out of an invoice's own credited money; the others return deposits that were never credited. */
@@ -52,7 +59,10 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
       };
       const tx = source
         ? await submitTreasuryRefund({ ...net, muxedId: source.muxed_id })
-        : await submitTreasuryWithdraw({ ...net, assetContractId: row.asset_contract_id });
+        : row.event_id
+          ? // Marked in the contract as dealt with, so a watchtower note for it can never pay it again.
+            await submitTreasuryGiveBack({ ...net, assetContractId: row.asset_contract_id, reference: depositReference(row.event_id) })
+          : await submitTreasuryWithdraw({ ...net, assetContractId: row.asset_contract_id });
       db.updateRefund(row.id, "SENT", tx.txHash, null);
       log("info", "refund sent", {
         refundId: row.id,

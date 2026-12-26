@@ -7,9 +7,9 @@
  */
 export const MEASURED_FEES = {
   /** First deposit to an address: the contract writes the invoice's terms, the payer and the deposit. */
-  firstDepositRecord: 834_011n,
+  firstDepositRecord: 879_349n,
   /** Every later deposit to the same address. */
-  repeatDepositRecord: 171_482n,
+  repeatDepositRecord: 171_623n,
   /** One payout from the treasury. */
   payout: 9_882n,
   /** A classic payment or account creation at the minimum base fee. */

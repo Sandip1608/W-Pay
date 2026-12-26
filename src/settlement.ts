@@ -92,6 +92,16 @@ export const parseSplits = (json: string | null): Split[] => (json ? (JSON.parse
  * the pooled treasury to the merchant (and any split recipients) in one atomic transaction. Settlement never changes invoice status: that only follows
  * on-chain deposits seen by the poller.
  */
+/**
+ * How much of an invoice's money is owed to its recipients in total, counting what was already
+ * paid out. A tab's unspent balance still belongs to whoever funded it: only what was spent is
+ * earned. For anything else it is what was received, less what is being returned to payers.
+ */
+export const earnedStroops = (db: Db, invoice: InvoiceRow): bigint =>
+  invoice.kind === "tab"
+    ? BigInt(db.getTab(invoice.id)?.spent ?? "0")
+    : BigInt(invoice.received_amount) - invoiceRefundStroops(db.refundsForInvoices([invoice.id]));
+
 export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
 
@@ -105,12 +115,7 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
       if (!invoice) throw new SettlementError("INVOICE_NOT_FOUND", "invoice not found");
       const merchant = invoice.merchant_id ? db.getMerchant(invoice.merchant_id) : undefined;
       if (!merchant) throw new SettlementError("NO_MERCHANT", "invoice has no merchant to pay out to");
-      // A tab's unspent balance still belongs to whoever funded it: only what was spent is earned.
-      const earned =
-        invoice.kind === "tab"
-          ? BigInt(db.getTab(invoice.id)?.spent ?? "0")
-          : BigInt(invoice.received_amount) - invoiceRefundStroops(db.refundsForInvoices([invoice.id]));
-      const amount = earned - settledStroops(db.settlementsForInvoices([invoice.id]));
+      const amount = earnedStroops(db, invoice) - settledStroops(db.settlementsForInvoices([invoice.id]));
       if (amount <= 0n) throw new SettlementError("NOTHING_TO_SETTLE", "everything received on this invoice was already paid out");
       // The same terms the contract holds for this invoice, so the breakdown recorded here is what it pays.
       const lines = payoutLines(amount, book.termsFor(invoice));

@@ -33,6 +33,8 @@ export interface TabRow {
   token_hash: string;
   /** Total drawn down so far, in stroops. Balance = received − spent − refunded on close. */
   spent: string;
+  /** The `spent` figure last reported to the treasury contract, in stroops. */
+  reported: string;
   requests: number;
   /** Where the unused balance goes on close: set by the opener, else the first address that funded it. */
   refund_address: string | null;
@@ -357,6 +359,8 @@ export const openDb = (dbPath: string) => {
     })();
   }
   sql.exec(LATE_SCHEMA);
+  const tabCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('tabs')").all();
+  if (!tabCols.some((c) => c.name === "reported")) sql.exec("ALTER TABLE tabs ADD COLUMN reported TEXT NOT NULL DEFAULT '0'");
   const settlementCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('settlements')").all();
   if (!settlementCols.some((c) => c.name === "breakdown")) sql.exec("ALTER TABLE settlements ADD COLUMN breakdown TEXT");
   sql.exec("CREATE INDEX IF NOT EXISTS idx_invoices_merchant ON invoices (merchant_id, created_at DESC)");
@@ -379,6 +383,8 @@ export const openDb = (dbPath: string) => {
     insertTab: sql.prepare("INSERT INTO tabs (invoice_id, token_hash, refund_address) VALUES (?, ?, ?)"),
     tabById: sql.prepare<[string], TabRow>("SELECT * FROM tabs WHERE invoice_id = ?"),
     tabByTokenHash: sql.prepare<[string], TabRow>("SELECT * FROM tabs WHERE token_hash = ?"),
+    tabsToReport: sql.prepare<[], TabRow>("SELECT * FROM tabs WHERE spent != reported"),
+    setTabReported: sql.prepare("UPDATE tabs SET reported = ? WHERE invoice_id = ?"),
     spendTab: sql.prepare("UPDATE tabs SET spent = ?, requests = requests + 1 WHERE invoice_id = ? AND closed_at IS NULL"),
     setTabRefundAddress: sql.prepare("UPDATE tabs SET refund_address = ? WHERE invoice_id = ? AND refund_address IS NULL"),
     closeTab: sql.prepare("UPDATE tabs SET closed_at = ? WHERE invoice_id = ? AND closed_at IS NULL"),
@@ -539,6 +545,9 @@ export const openDb = (dbPath: string) => {
     getTabByTokenHash: (hash: string) => stmts.tabByTokenHash.get(hash),
     /** Records one paid request. False when the tab is closed. Call inside a transaction that checked the balance. */
     spendTab: (invoiceId: string, spentAfter: string): boolean => stmts.spendTab.run(spentAfter, invoiceId).changes === 1,
+    /** Tabs whose spending has moved since it was last reported to the treasury contract. */
+    tabsToReport: () => stmts.tabsToReport.all(),
+    setTabReported: (invoiceId: string, reported: string) => stmts.setTabReported.run(reported, invoiceId),
     setTabRefundAddress: (invoiceId: string, address: string) => stmts.setTabRefundAddress.run(address, invoiceId),
     /** True exactly once per tab. */
     closeTab: (invoiceId: string): boolean => stmts.closeTab.run(now(), invoiceId).changes === 1,

@@ -92,6 +92,7 @@ export const createApp = (config: Config) => {
           refunder.resumeQueued();
           refunder.startHoldTimer();
           ctx.keepalive.start();
+          ctx.book.startReporter(config.TAB_REPORT_SECONDS * 1000);
           poller.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);
         });
@@ -102,6 +103,7 @@ export const createApp = (config: Config) => {
       await poller.stop();
       refunder.stopHoldTimer();
       await ctx.keepalive.stop();
+      await ctx.book.stopReporter();
       await new Promise<void>((resolve) => (http ? http.close(() => resolve()) : resolve()));
       http?.closeAllConnections();
       db.close();

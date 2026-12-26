@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   Account,
   Address,
@@ -252,7 +253,16 @@ const termsScVal = (terms: PayoutTerm[]): xdr.ScVal =>
  * deposit; the contract ignores a reference it has already credited, so this is safe to retry.
  */
 export const submitTreasuryCredit = async (
-  p: TreasuryParams & { muxedId: string; assetContractId: string; terms: PayoutTerm[]; from: string; stroops: bigint; reference: Buffer },
+  p: TreasuryParams & {
+    muxedId: string;
+    assetContractId: string;
+    terms: PayoutTerm[];
+    from: string;
+    stroops: bigint;
+    reference: Buffer;
+    /** Total owed to the recipients out of this invoice's money so far, already paid out or not. */
+    earned: bigint;
+  },
 ): Promise<TxResult> => {
   for (const t of p.terms) {
     if (!isValidPayoutAddress(t.to))
@@ -269,6 +279,7 @@ export const submitTreasuryCredit = async (
       new Address(p.from).toScVal(),
       i128(p.stroops),
       xdr.ScVal.scvBytes(p.reference),
+      i128(p.earned < 0n ? 0n : p.earned),
     ),
     "treasury credit (is the treasury upgraded to the version with on-chain terms, and is this key its operator?)",
   );
@@ -304,7 +315,18 @@ export interface OnChainInvoice {
   credited: bigint;
   paidOut: bigint;
   refunded: bigint;
+  /** Total the operator last reported as owed to the recipients, counting what was paid out. */
+  earned: bigint;
 }
+
+/** Of what the invoice still holds, the part the contract would pay its recipients (same rule as the contract). */
+export const owedToRecipients = (r: OnChainInvoice): bigint => {
+  const holds = r.credited - r.paidOut - r.refunded;
+  const owed = r.earned - r.paidOut;
+  if (owed <= 0n) return 0n;
+  // biome-ignore lint/complexity/useMathMinMax: Math.min does not take bigints
+  return owed > holds ? holds : owed;
+};
 
 /** Reads the treasury's own record of an invoice (a simulated call: no transaction, no key). */
 export const readTreasuryInvoice = async (
@@ -326,7 +348,7 @@ export const readTreasuryInvoice = async (
     );
   }
   const value = scValToNative(sim.result.retval) as
-    | { token: string; recipients: [string, number][]; credited: bigint; paid_out: bigint; refunded: bigint }
+    | { token: string; recipients: [string, number][]; credited: bigint; paid_out: bigint; refunded: bigint; earned?: bigint }
     | null
     | undefined;
   if (!value) return undefined;
@@ -336,15 +358,16 @@ export const readTreasuryInvoice = async (
     credited: value.credited,
     paidOut: value.paid_out,
     refunded: value.refunded,
+    earned: value.earned ?? 0n,
   };
 };
 
 /** A read-only contract call: simulated, so it needs no key and costs nothing. */
-const simulateView = async (p: NetworkParams & { treasuryContractId: string }, method: string): Promise<unknown> => {
+const simulateView = async (p: NetworkParams & { treasuryContractId: string }, method: string, ...args: xdr.ScVal[]): Promise<unknown> => {
   const server = new rpc.Server(p.rpcUrl, { timeout: 20_000, allowHttp: p.rpcUrl.startsWith("http://") });
   const source = new Account("GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", "0");
   const tx = new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase: p.networkPassphrase })
-    .addOperation(new Contract(p.treasuryContractId).call(method))
+    .addOperation(new Contract(p.treasuryContractId).call(method, ...args))
     .setTimeout(30)
     .build();
   const sim = await server.simulateTransaction(tx);
@@ -363,6 +386,8 @@ export interface TreasurySafety {
   lastSeen: number;
   /** Seconds of operator silence after which payers may reclaim their own payments. */
   reclaimAfter: number;
+  /** The independent key that notes deposits the operator has not recorded, if one is appointed. */
+  watchtower: string | null;
 }
 
 /**
@@ -372,7 +397,13 @@ export interface TreasurySafety {
 export const readTreasurySafety = async (p: NetworkParams & { treasuryContractId: string }): Promise<TreasurySafety | undefined> => {
   try {
     const [lastSeen, reclaimAfter] = await Promise.all([simulateView(p, "last_seen"), simulateView(p, "reclaim_after")]);
-    return { lastSeen: Number(lastSeen), reclaimAfter: Number(reclaimAfter) };
+    // Added after the two above: a treasury that has those but not this one simply has no watchtower.
+    const watchtower = await simulateView(p, "watchtower").catch(() => null);
+    return {
+      lastSeen: Number(lastSeen),
+      reclaimAfter: Number(reclaimAfter),
+      watchtower: typeof watchtower === "string" ? watchtower : null,
+    };
   } catch (err) {
     if (err instanceof StellarError && err.code === "SIMULATION_FAILED") return undefined;
     throw err;
@@ -405,6 +436,113 @@ export const submitTreasuryReclaim = (
       new Address(Keypair.fromSecret(p.payerSecret).publicKey()).toScVal(),
     ),
     "treasury reclaim (has the operator been silent long enough, and did this account pay this invoice?)",
+  );
+
+/** Treasury `confirm(id, earned)`: reports what an invoice owes its recipients when no deposit carries it. */
+export const submitTreasuryConfirm = (p: TreasuryParams & { muxedId: string; earned: bigint }): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call("confirm", u64(p.muxedId), i128(p.earned)),
+    "treasury confirm (was a deposit credited to this invoice?)",
+  );
+
+/**
+ * Treasury `give_back(token, to, amount, reference)`: returns a deposit that was never credited to
+ * an invoice and marks it as dealt with, so a watchtower note for it can never pay it again.
+ */
+export const submitTreasuryGiveBack = async (p: WithdrawParams & { reference: Buffer }): Promise<TxResult> => {
+  if (!isValidPayoutAddress(p.to))
+    throw new StellarError("INVALID_PAYOUT_ADDRESS", "refund address must be a G... account or C... contract");
+  if (p.stroops <= 0n) throw new StellarError("INVALID_AMOUNT", "refund amount must be positive");
+  return submitInvocation(
+    p,
+    p.adminSecret,
+    new Contract(p.treasuryContractId).call(
+      "give_back",
+      new Address(p.assetContractId).toScVal(),
+      new Address(p.to).toScVal(),
+      i128(p.stroops),
+      xdr.ScVal.scvBytes(p.reference),
+    ),
+    "treasury give_back (is this key the treasury's operator, can the destination hold the asset?)",
+  );
+};
+
+/**
+ * Treasury `collect(id, recipient)`, signed by one of the invoice's recipients and nobody else:
+ * pays out what the invoice owes its recipients, in the recorded shares. The contract allows it
+ * only after the operator has been silent for the reclaim period.
+ */
+export const submitTreasuryCollect = (
+  p: NetworkParams & { treasuryContractId: string; recipientSecret: string; muxedId: string },
+): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.recipientSecret,
+    new Contract(p.treasuryContractId).call(
+      "collect",
+      u64(p.muxedId),
+      new Address(Keypair.fromSecret(p.recipientSecret).publicKey()).toScVal(),
+    ),
+    "treasury collect (has the operator been silent long enough, and is this account a recipient of the invoice?)",
+  );
+
+/** The reference both the operator and the watchtower use for a deposit: SHA-256 of its transfer event id. */
+export const depositReference = (eventId: string): Buffer => crypto.createHash("sha256").update(eventId).digest();
+
+export interface TreasuryNote {
+  muxedId: bigint;
+  token: string;
+  from: string;
+  amount: bigint;
+}
+
+/** What the contract knows about one deposit: whether the operator dealt with it, and any watchtower note. */
+export const readTreasuryDeposit = async (
+  p: NetworkParams & { treasuryContractId: string; reference: Buffer },
+): Promise<{ handled: boolean; note: TreasuryNote | undefined }> => {
+  const ref = xdr.ScVal.scvBytes(p.reference);
+  const [handled, note] = await Promise.all([simulateView(p, "handled", ref), simulateView(p, "noted", ref)]);
+  const n = note as { id: bigint; token: string; from: string; amount: bigint } | null | undefined;
+  return { handled: handled === true, note: n ? { muxedId: n.id, token: n.token, from: n.from, amount: n.amount } : undefined };
+};
+
+/** Treasury `note(...)`, signed by the watchtower: records a deposit the operator has not dealt with. */
+export const submitTreasuryNote = (
+  p: NetworkParams & {
+    treasuryContractId: string;
+    watchtowerSecret: string;
+    muxedId: string;
+    assetContractId: string;
+    from: string;
+    stroops: bigint;
+    reference: Buffer;
+  },
+): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.watchtowerSecret,
+    new Contract(p.treasuryContractId).call(
+      "note",
+      u64(p.muxedId),
+      new Address(p.assetContractId).toScVal(),
+      new Address(p.from).toScVal(),
+      i128(p.stroops),
+      xdr.ScVal.scvBytes(p.reference),
+    ),
+    "treasury note (is this key the treasury's watchtower?)",
+  );
+
+/** Treasury `reclaim_noted(reference)`, signed by the deposit's sender: takes a noted deposit back. */
+export const submitTreasuryReclaimNoted = (
+  p: NetworkParams & { treasuryContractId: string; payerSecret: string; reference: Buffer },
+): Promise<TxResult> =>
+  submitInvocation(
+    p,
+    p.payerSecret,
+    new Contract(p.treasuryContractId).call("reclaim_noted", xdr.ScVal.scvBytes(p.reference)),
+    "treasury reclaim_noted (has the operator been silent long enough, and did this account send the noted deposit?)",
   );
 
 /* ───────────────────────── payments signed by the payer's own wallet ───────────────────────── */

@@ -1,8 +1,7 @@
-import crypto from "node:crypto";
 import { type Config, log } from "./config";
 import type { Db, InvoiceRow } from "./db";
-import { parseSplits, payoutTerms } from "./settlement";
-import { type PayoutTerm, submitTreasuryCredit } from "./stellar";
+import { earnedStroops, parseSplits, payoutTerms } from "./settlement";
+import { depositReference, type PayoutTerm, submitTreasuryConfirm, submitTreasuryCredit } from "./stellar";
 
 /**
  * Keeps the treasury contract's book in step with what the poller saw.
@@ -40,6 +39,9 @@ export const createBook = (db: Db, config: Config) => {
     const event = db.getEvent(eventId);
     const invoice = db.getInvoice(row.invoice_id);
     if (!event || !invoice) throw new Error(`credit ${eventId} has no event or invoice`);
+    // What the invoice owes its recipients as of now: the contract uses it to decide who can take
+    // what if this service ever goes silent.
+    const earned = earnedStroops(db, invoice);
     try {
       const tx = await submitTreasuryCredit({
         rpcUrl: config.STELLAR_RPC_URL,
@@ -52,9 +54,11 @@ export const createBook = (db: Db, config: Config) => {
         from: event.from_address,
         stroops: BigInt(event.amount),
         // The contract ignores a reference it has already credited, so a retry can never double-credit.
-        reference: crypto.createHash("sha256").update(event.id).digest(),
+        reference: depositReference(event.id),
+        earned,
       });
       db.updateCredit(eventId, "SENT", tx.txHash, null);
+      if (invoice.kind === "tab") db.setTabReported(invoice.id, earned.toString());
       log("info", "deposit credited on-chain", { invoiceId: invoice.id, eventId, txHash: tx.txHash });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -76,9 +80,61 @@ export const createBook = (db: Db, config: Config) => {
     return p;
   };
 
+  /**
+   * A tab is spent request by request with no deposit to carry the new figure, so it is reported
+   * on its own: one `confirm` per tab whose spending moved since the last report.
+   */
+  const reportTabs = async (): Promise<number> => {
+    if (!adminSecret) return 0;
+    let sent = 0;
+    for (const tab of db.tabsToReport()) {
+      const invoice = db.getInvoice(tab.invoice_id);
+      if (!invoice) continue;
+      try {
+        for (const row of db.pendingCreditsForInvoice(invoice.id)) await credit(row.event_id);
+        // A credit just sent may already have carried the current figure.
+        const fresh = db.getTab(invoice.id);
+        if (!fresh || fresh.spent === fresh.reported) continue;
+        await submitTreasuryConfirm({
+          rpcUrl: config.STELLAR_RPC_URL,
+          networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
+          adminSecret,
+          treasuryContractId: config.TREASURY_CONTRACT_ID,
+          muxedId: invoice.muxed_id,
+          earned: BigInt(fresh.spent),
+        });
+        db.setTabReported(invoice.id, fresh.spent);
+        sent++;
+        log("info", "tab spending reported on-chain", { invoiceId: invoice.id, spent: fresh.spent });
+      } catch (err) {
+        log("warn", "could not report a tab's spending to the treasury (will retry)", {
+          invoiceId: invoice.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return sent;
+  };
+  let reporter: NodeJS.Timeout | undefined;
+  let reporting: Promise<unknown> = Promise.resolve();
+
   return {
     enabled: Boolean(adminSecret),
     termsFor,
+    reportTabs,
+    /** Reports tab spending every `everyMs`; 0 turns it off. */
+    startReporter: (everyMs: number): void => {
+      if (reporter || !adminSecret || everyMs <= 0) return;
+      reporter = setInterval(() => {
+        reporting = reporting.then(reportTabs);
+      }, everyMs);
+      reporter.unref();
+    },
+    stopReporter: async (): Promise<void> => {
+      clearInterval(reporter);
+      reporter = undefined;
+      await reporting;
+    },
     /** Fire-and-forget attestation of one deposit, started as soon as the poller has stored it. */
     dispatch: (eventId: string): void => {
       if (!adminSecret) return;

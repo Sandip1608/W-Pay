@@ -7,6 +7,7 @@ import {
   decodeWAddress,
   fromStroops,
   inspectTransferXdr,
+  owedToRecipients,
   readTreasuryInvoice,
   readTreasurySafety,
   StellarError,
@@ -97,6 +98,10 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
               paidOut: fromStroops(record.paidOut),
               refunded: fromStroops(record.refunded),
               locked: fromStroops(record.credited - record.paidOut - record.refunded),
+              // If the operator goes silent: this much the recipients can collect themselves,
+              // and the rest of what is locked goes back to whoever paid it.
+              owedToRecipients: fromStroops(owedToRecipients(record)),
+              owedToPayers: fromStroops(record.credited - record.paidOut - record.refunded - owedToRecipients(record)),
             }
           : {}),
         // The payers' way out if this service disappears: after this much silence from the
@@ -105,6 +110,7 @@ export const checkoutRoutes = (app: Router, ctx: AppContext): void => {
           ? {
               operatorLastSeen: safety.lastSeen ? new Date(safety.lastSeen * 1000).toISOString() : null,
               afterSilenceSeconds: safety.reclaimAfter,
+              watchtower: safety.watchtower,
               openFrom: safety.lastSeen ? new Date((safety.lastSeen + safety.reclaimAfter) * 1000).toISOString() : null,
             }
           : null,
