@@ -16,6 +16,7 @@
  * WATCHTOWER_BACK_LEDGERS (how far back the first pass looks; default 1000).
  * It needs no database and no access to the server: only the public RPC.
  */
+import "dotenv/config";
 import { Keypair, Networks, nativeToScVal, rpc, scValToNative } from "@stellar/stellar-sdk";
 import { depositReference, fromStroops, readTreasuryDeposit, readTreasurySafety, submitTreasuryNote } from "../src/stellar";
 
