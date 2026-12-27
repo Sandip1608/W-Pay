@@ -6,6 +6,7 @@ import { type Config, log } from "../config";
 import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
 import { derivedMuxedId } from "../derive";
 import { createKeepalive } from "../keepalive";
+import { createLab } from "../lab";
 import { explorerTxBase, networkName } from "../network";
 import { createPoller } from "../poller";
 import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
@@ -32,6 +33,7 @@ export const createContext = (config: Config) => {
   const settler = createSettler(db, config, webhooks, book);
   const refunder = createRefunder(db, config, webhooks, book);
   const keepalive = createKeepalive(config);
+  const lab = createLab(config, db);
   const poller = createPoller(db, config, webhooks, {
     onCredited: (eventId) => book.dispatch(eventId),
     onRefundQueued: (refundId) => refunder.dispatch(refundId),
@@ -292,6 +294,7 @@ export const createContext = (config: Config) => {
 
   return {
     keepalive,
+    lab,
     explorerTx: EXPLORER_TX,
     network,
     rates,

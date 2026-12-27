@@ -9,6 +9,7 @@ import { ApiError, errorHandler } from "./http/errors";
 import { accountsRoutes } from "./http/routes/accounts";
 import { checkoutRoutes } from "./http/routes/checkout";
 import { invoicesRoutes } from "./http/routes/invoices";
+import { labRoutes } from "./http/routes/lab";
 import { merchantsRoutes } from "./http/routes/merchants";
 import { paywallRoutes } from "./http/routes/paywall";
 import { subscriptionsRoutes } from "./http/routes/subscriptions";
@@ -54,6 +55,7 @@ export const createApp = (config: Config) => {
   accountsRoutes(app, ctx);
   subscriptionsRoutes(app, ctx);
   paywallRoutes(app, ctx);
+  labRoutes(app, ctx);
 
   app.use("/api", (_req, _res) => {
     throw new ApiError(404, "NOT_FOUND", "unknown API route");
@@ -64,6 +66,10 @@ export const createApp = (config: Config) => {
     res.sendFile(path.join(publicDir, "pay.html"));
   });
   // The subscriber's page: where to pay and how long the subscription is paid for.
+  // The "operator is gone" lab. The page explains itself when the lab is switched off.
+  app.get("/lab", (_req, res) => {
+    res.sendFile(path.join(publicDir, "lab.html"));
+  });
   app.get("/subscribe/:id", (_req, res) => {
     res.sendFile(path.join(publicDir, "subscribe.html"));
   });
@@ -92,6 +98,7 @@ export const createApp = (config: Config) => {
           refunder.resumeQueued();
           refunder.startHoldTimer();
           ctx.keepalive.start();
+          ctx.lab.start();
           ctx.book.startReporter(config.TAB_REPORT_SECONDS * 1000);
           poller.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);
@@ -103,6 +110,7 @@ export const createApp = (config: Config) => {
       await poller.stop();
       refunder.stopHoldTimer();
       await ctx.keepalive.stop();
+      await ctx.lab.stop();
       await ctx.book.stopReporter();
       await new Promise<void>((resolve) => (http ? http.close(() => resolve()) : resolve()));
       http?.closeAllConnections();

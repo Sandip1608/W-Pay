@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The operator is gone — W-Pay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7; --ok: #0f7a4d; --warn: #8a5a00; --bad: #a32222;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37; --accent: #8f86ff; --accent-ink: #111216; --field: #14151a; --ok: #6fdca8; --warn: #f0c060; --bad: #ff9a94; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 800px; margin: 0 auto; padding: 28px 20px 64px; display: grid; gap: 18px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  h2 { margin: 0; font-size: 16px; }
+  p { margin: 0; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; min-width: 0; }
+  button { font: inherit; font-weight: 600; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); padding: 8px 14px; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  a { color: var(--accent); }
+  code, .mono { font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  ol.setup { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+  .door { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--field); display: grid; gap: 4px; }
+  .door b { font-size: 17px; }
+  .shut b { color: var(--warn); } .open b { color: var(--ok); }
+  .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .action { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--field); display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .result { font-size: 13.5px; overflow-wrap: anywhere; }
+  .ok { color: var(--ok); } .no { color: var(--bad); } .wait { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 7px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; border-top: 0; }
+  .tag { font: 600 11.5px var(--mono); padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+  pre { margin: 0; font: 12px/1.5 var(--mono); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1><span>W</span>-Pay · the operator is gone</h1>
+    <p>A payment service holds a customer's money until the merchant is paid out. This page shows what happens to that money if the service disappears. The treasury below is real, on Stellar testnet, and its operator key has been thrown away. <a href="/">← dashboard</a></p>
+  </div>
+
+  <section id="off" hidden>
+    <h2>The lab is not switched on</h2>
+    <p>Start the server with <code>DEMO_LAB=true</code> on testnet. The same steps can be run by hand: <code>npm run collect</code> and <code>npm run reclaim</code>.</p>
+  </section>
+
+  <section id="preparing" hidden>
+    <h2>A treasury is being set up</h2>
+    <p id="preparingNote">This takes about 40 seconds: a new treasury is deployed, an invoice is paid into it and the operator's key is discarded. The page refreshes by itself.</p>
+  </section>
+
+  <section id="setupBox" hidden>
+    <h2>1. What was set up</h2>
+    <ol class="setup" id="setup"></ol>
+  </section>
+
+  <section id="doorBox" hidden>
+    <h2>2. The contract waits for silence</h2>
+    <p>While an operator is working, only the operator pays out and refunds. After five minutes without a sign of life from it, this treasury's contract lets the merchant and the payer act for themselves. (Five minutes is the shortest period the contract accepts. The live treasury waits 14 days.)</p>
+    <div class="door" id="door"><b id="doorState"></b><span id="doorNote" class="mono"></span></div>
+  </section>
+
+  <section id="actBox" hidden>
+    <h2>3. Take the money out, without the operator</h2>
+    <p>Each button sends one transaction signed with that party's own key. Try them before the period is over and the contract refuses.</p>
+    <div class="actions">
+      <div class="action">
+        <b>The merchant</b>
+        <span id="merchantOwed"></span>
+        <button id="collect" type="button">Collect as the merchant</button>
+        <div class="result" id="collectResult"></div>
+      </div>
+      <div class="action">
+        <b>The payer</b>
+        <span id="payerRest"></span>
+        <button id="reclaim" type="button">Take back as the payer</button>
+        <div class="result" id="reclaimResult"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="attackBox" hidden>
+    <h2>4. Try to steal it</h2>
+    <p>Nine ways to take this money that must fail. Nothing is sent: each one is simulated on Stellar's public RPC against this treasury as it stands now, and the answer shown is the network's own.</p>
+    <div><button id="attack" type="button" class="quiet">Run the nine attempts</button></div>
+    <div class="scroll"><table id="attacks" hidden>
+      <thead><tr><th>Who tries</th><th>What they try</th><th>The network's answer</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="attackNote"></p>
+  </section>
+
+  <section id="limitsBox" hidden>
+    <h2>What a stolen operator key can still do</h2>
+    <p>It cannot send an invoice's money to itself. It can pay an invoice out to that invoice's own recipients, refund a payer what that payer paid, change how much of an invoice is reported as earned, and keep the door above shut by staying active. The admin key can replace the contract's code, so it belongs in cold storage.</p>
+  </section>
+
+  <section id="terminalBox" hidden>
+    <details>
+      <summary>Do it from your own terminal instead</summary>
+      <p style="margin:10px 0">These are throwaway testnet keys, shown on purpose. The scripts talk to Stellar's RPC directly and never to this server.</p>
+      <pre id="terminal"></pre>
+    </details>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter((c) => c !== null && c !== undefined)); return n; };
+const link = (text, href) => (href ? el("a", { href, target: "_blank", rel: "noopener", textContent: text }) : document.createTextNode(text));
+const short = (s) => `${s.slice(0, 6)}…${s.slice(-6)}`;
+const show = (id, on) => { $(id).hidden = !on; };
+const api = async (path, method = "GET") => {
+  const res = await fetch(path, { method });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message ?? `HTTP ${res.status}`);
+  return body;
+};
+
+let run = null;
+let skew = 0; // server clock minus this browser's, in seconds
+const serverNow = () => Math.floor(Date.now() / 1000) + skew;
+
+const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+const drawDoor = () => {
+  if (!run) return;
+  const left = run.opensAt - serverNow();
+  const door = $("door");
+  door.className = `door ${left > 0 ? "shut" : "open"}`;
+  $("doorState").textContent = left > 0 ? `Shut for another ${clock(left)}` : "Open: the operator has been silent long enough";
+  $("doorNote").textContent = `operator last seen ${new Date(run.lastSeen * 1000).toISOString()} · opens ${new Date(run.opensAt * 1000).toISOString()}`;
+};
+
+const drawResult = (id, done, url, outcome) => {
+  const box = $(id);
+  box.replaceChildren();
+  if (done) box.append(el("span", { className: "ok", textContent: "✓ Paid by the contract: " }), link(short(done), url));
+  else if (outcome && !outcome.ok) box.append(el("span", { className: "no", textContent: `✗ Refused${outcome.code ? ` (contract error ${outcome.code})` : ""}: ${outcome.reason}` }));
+};
+
+const draw = (outcomes = {}) => {
+  show("off", false); show("preparing", false);
+  for (const id of ["setupBox", "doorBox", "actBox", "attackBox", "limitsBox", "terminalBox"]) show(id, true);
+
+  $("setup").replaceChildren(
+    el("li", {}, "A treasury of its own: ", link(short(run.treasury), run.treasuryUrl), ". It runs the same code as the ", link("live treasury", run.liveTreasuryUrl), " (hash ", el("code", { textContent: `${run.wasmHash.slice(0, 16)}…` }), "). ", link("Deployment", run.setup.deploy), "."),
+    el("li", {}, `A customer paid ${run.paid} XLM for an invoice of ${run.earned} XLM, to the invoice's own address `, el("code", { textContent: short(run.wAddress) }), ". ", link("Payment", run.setup.payment), "."),
+    el("li", {}, `The operator recorded it in the contract: ${run.earned} XLM earned by the merchant, the rest overpaid. `, link("Record", run.setup.credit), "."),
+    el("li", {}, "Then the operator's key was discarded. This server does not have it, and no one can operate this treasury any more."),
+  );
+
+  const chain = run.onChain;
+  $("merchantOwed").textContent = chain ? `The contract owes the merchant ${chain.owedToMerchant} XLM (paid out so far: ${chain.paidOut}).` : `Owed ${run.earned} XLM.`;
+  $("payerRest").textContent = chain ? `The payer can take back ${chain.payersRest} XLM (returned so far: ${chain.refunded}).` : "Can take back what was overpaid.";
+  $("collect").disabled = Boolean(run.collectTx);
+  $("reclaim").disabled = Boolean(run.reclaimTx);
+  drawResult("collectResult", run.collectTx, run.collectUrl, outcomes.collect);
+  drawResult("reclaimResult", run.reclaimTx, run.reclaimUrl, outcomes.reclaim);
+  drawDoor();
+
+  $("terminal").textContent =
+`git clone <this repository> && cd w-pay && npm install
+
+# the merchant collects what the invoice owes:
+RECIPIENT_SECRET=${run.merchant.secret} npm run collect -- ${run.wAddress}
+
+# the payer takes back the rest:
+PAYER_SECRET=${run.payer.secret} npm run reclaim -- ${run.wAddress}`;
+};
+
+const act = async (kind) => {
+  const button = $(kind);
+  button.disabled = true;
+  $(`${kind}Result`).replaceChildren(el("span", { className: "wait", textContent: "Sending to Stellar testnet…" }));
+  try {
+    const body = await api(`/api/lab/runs/${run.id}/${kind}`, "POST");
+    run = body.run; skew = body.now - Math.floor(Date.now() / 1000);
+    draw({ [kind]: body.outcome });
+  } catch (err) {
+    $(`${kind}Result`).replaceChildren(el("span", { className: "no", textContent: String(err.message ?? err) }));
+    button.disabled = false;
+  }
+};
+$("collect").addEventListener("click", () => act("collect"));
+$("reclaim").addEventListener("click", () => act("reclaim"));
+
+$("attack").addEventListener("click", async () => {
+  const button = $("attack");
+  button.disabled = true;
+  $("attackNote").textContent = "Simulating on the network…";
+  try {
+    const body = await api(`/api/lab/runs/${run.id}/attacks`, "POST");
+    const rows = body.attacks.map((a) => el("tr", {},
+      el("td", {}, el("span", { className: "tag", textContent: a.who === "stranger" ? "a stranger" : "stolen operator key" })),
+      el("td", {}, a.title, el("br"), el("code", { textContent: a.call })),
+      el("td", { className: a.verdict.refused ? "ok" : "no", textContent: `${a.verdict.refused ? "Refused" : "NOT REFUSED"}: ${a.verdict.reason}` }),
+    ));
+    $("attacks").querySelector("tbody").replaceChildren(...rows);
+    show("attacks", true);
+    const refused = body.attacks.filter((a) => a.verdict.refused).length;
+    $("attackNote").textContent = `${refused} of ${body.attacks.length} refused, simulated on ${body.rpcUrl}. A "stolen operator key" attempt is simulated as if the operator had signed it. Run it again after the door opens: the reasons change, the answers do not.`;
+  } catch (err) {
+    $("attackNote").textContent = String(err.message ?? err);
+  }
+  button.disabled = false;
+});
+
+const load = async () => {
+  let body;
+  try { body = await api("/api/lab"); } catch (err) { show("preparing", true); $("preparingNote").textContent = String(err.message ?? err); return; }
+  skew = body.now - Math.floor(Date.now() / 1000);
+  if (!body.enabled) { show("off", true); return; }
+  if (!body.run) {
+    show("preparing", true);
+    if (body.lastError) $("preparingNote").textContent = `The last attempt failed (${body.lastError}). Trying again shortly.`;
+    setTimeout(load, 5000);
+    return;
+  }
+  run = body.run;
+  draw();
+};
+setInterval(drawDoor, 1000);
+load();
+</script>
+</body>
+</html>

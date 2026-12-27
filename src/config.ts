@@ -79,6 +79,14 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // Serve the "operator is gone" lab under /lab: treasuries of their own whose operator key was thrown
+  // away, for visitors to collect and reclaim from. Testnet only; it is ignored on any other network.
+  DEMO_LAB: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
+  // How many lab runs are kept waiting. Each needs five minutes of silence before it opens.
+  LAB_POOL: z.coerce.number().int().min(1).max(5).default(2),
   // When set, POST /api/merchants needs this value in the `X-Signup-Token` header. Unset = open signup.
   SIGNUP_TOKEN: z
     .string()

@@ -18,6 +18,8 @@ services:
         value: "5"
       - key: DEMO_STORE
         value: "true"
+      - key: DEMO_LAB
+        value: "true"
       - key: AUTO_SETTLE
         value: "false"
       - key: RATE_LIMIT_PER_MINUTE

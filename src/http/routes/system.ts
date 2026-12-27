@@ -50,6 +50,7 @@ export const systemRoutes = (app: Router, ctx: AppContext): void => {
       platformFeeBps: config.PLATFORM_FEE_ADDRESS ? config.PLATFORM_FEE_BPS : 0,
       paywallPrice: config.PAYWALL_PRICE,
       demoStore: config.DEMO_STORE,
+      demoLab: ctx.lab.enabled,
       autoSettle: config.AUTO_SETTLE && settler.enabled,
       explorerTxBase: EXPLORER_TX,
       poller: poller.status(),

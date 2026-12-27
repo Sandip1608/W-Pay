@@ -122,7 +122,7 @@ export const withSigner = <T>(publicKey: string, task: () => Promise<T>): Promis
 };
 
 /** Simulate, sign and submit a single contract invocation, then wait for it to be included. */
-const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Operation, what: string): Promise<TxResult> => {
+export const submitInvocation = (net: NetworkParams, secret: string, operation: xdr.Operation, what: string): Promise<TxResult> => {
   const signer = Keypair.fromSecret(secret);
   const from = signer.publicKey(); // G... — never a muxed address
 
