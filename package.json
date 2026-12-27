@@ -21,6 +21,7 @@
     "reclaim": "tsx scripts/reclaim.ts",
     "collect": "tsx scripts/collect.ts",
     "watchtower": "tsx scripts/watchtower.ts",
+    "verify:evidence": "tsx scripts/verify-evidence.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
