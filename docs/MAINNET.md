@@ -21,8 +21,7 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 1. **Create the operator account.** A new mainnet account that will deploy the treasury and sign its payouts
    and refunds. Fund it with about 30 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
    testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 16.9 XLM for the first 90-day extension that keeps
-   the contract alive (another falls due about every 60 days) (see the README,
-   "What it costs"). Mainnet fees can differ.
+   the contract alive (another falls due about every 60 days) (see [COSTS.md](COSTS.md)). Mainnet fees can differ.
 2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`.
 3. **Work out the treasury address** before deploying, so the configuration can be written first:
    `npm run treasury:address -- G...OPERATOR mainnet`

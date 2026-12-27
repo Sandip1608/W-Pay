@@ -26,6 +26,7 @@ The image listens on `0.0.0.0:3000`, keeps its database in `/app/data` and repor
 | --- | --- |
 | `TREASURY_CONTRACT_ID` | Required. The `C...` contract every invoice address is derived from. |
 | `DEMO_PAYER_SECRET` | Testnet-only key behind the "Pay (test wallet)" button. It is also the treasury admin unless `TREASURY_ADMIN_SECRET` is set, so payouts and refunds need one of the two. Never put a mainnet key here. |
+| `DEMO_LAB` | `true` serves the "operator is gone" lab at `/lab` (testnet only). The server then keeps `LAB_POOL` (default 2) small treasuries ready; each takes one friendbot account and about 40 seconds to set up, and opens five minutes later. Runs are kept in the database, so they survive a restart. |
 | `TRUST_PROXY=1` | Hosting platforms put a proxy in front of the app. Without this every visitor shares one rate-limit bucket. |
 | `WEBHOOK_SECRET` | Change it from the default. |
 | `RATE_LIMIT_PER_MINUTE` | Limit on the endpoints that need no API key (signup, test payments, 402 challenges). |

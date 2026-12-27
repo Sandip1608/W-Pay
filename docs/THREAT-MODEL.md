@@ -32,9 +32,9 @@ network's answer to each. The contract's 33 tests cover the rest.
    split between "owed to the merchant" and "the payer's" when the operator is gone. A dishonest
    operator could report too much or too little before disappearing. Either way the money reaches
    the merchant or the payer.
-3. **The admin key.** `upgrade` can replace the code, and with it every rule here. On mainnet the
-   admin key must not be the operator key (`docs/MAINNET.md`). A multisig or timelocked admin is
-   the next step and is not built.
+3. **The admin key.** `upgrade` can replace the code, and with it every rule here. Today the admin
+   and the operator are the same account. Before a treasury holds meaningful sums the admin role
+   should move to a multisig account (`docs/MAINNET.md`); a timelock on upgrades is not built.
 4. **The watchtower, for money not credited to an invoice.** A dishonest watchtower could note a
    deposit that never happened, and after the operator's silence its named sender could take that
    amount out of money that is not credited to any invoice. Credited money is out of its reach.

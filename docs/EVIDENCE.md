@@ -1,0 +1,106 @@
+# Evidence on testnet
+
+[← README](../README.md)
+
+Every row is a real transaction on Stellar testnet. `npm run verify:evidence` looks each one up on public sources, with no key, and prints what it did.
+
+| What | Value |
+| --- | --- |
+| Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
+| Treasury wasm hash | `ec2d86f5b39297c4de92c71190ebba4005dc5642170bb84dc50f7ff523549347` (upgraded in place on 26 Dec to add collect, reclaim and the watchtower: upload [`4ad7a74b…b9266bee`](https://stellar.expert/explorer/testnet/tx/4ad7a74b91d21b0b61fb80fb6ac0941295adf2e3641e036b4604d5aab9266bee), upgrade [`6376ead3…838d60b7`](https://stellar.expert/explorer/testnet/tx/6376ead3306f4dbd0db0830b591050912b6f2a0903505f5559e0e756838d60b7); before that `77218f07…4c21e919`, `e40734d5…e37841a2`) |
+| Deployer / admin / demo payer | `GC23QT6ZFYZB7I57VLKTAOGQABQS7KVKT54QVTXTTZWNKU2DURDVROQB` |
+| Assets | XLM `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`, USDC (Circle testnet) `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| Wasm upload / contract deploy | [`c4de13c0…8241e6b3`](https://stellar.expert/explorer/testnet/tx/c4de13c0f40de1bafaffa88d66a33231a41d4928c27d92d94296502c8241e6b3) / [`635f71af…f05dd591`](https://stellar.expert/explorer/testnet/tx/635f71af5d94c8a5a2b2ed98057eaa0315bac57ff6d921deb90d839ef05dd591) |
+| Invoice payment to a `W...` address → `PAID` | [`e2d6b571…31be4596`](https://stellar.expert/explorer/testnet/tx/e2d6b57125643833f8176d4e824e354494ba2e04a7a1eb955189a30a31be4596) |
+| Payout of that invoice to the merchant | [`6e2eb016…4f49f66f`](https://stellar.expert/explorer/testnet/tx/6e2eb01611886652689d03d87100434c82db56be9c141974e212f84d4f49f66f) |
+| Overpayment: 0.4 XLM excess refunded to the payer | [`64b57ba9…489163cf`](https://stellar.expert/explorer/testnet/tx/64b57ba9712fa677c908ed30c83c97301e95de1fa487c26f05895e76489163cf) |
+| Late payment to an expired invoice, refunded | [`17ba0dc0…f2f426cb`](https://stellar.expert/explorer/testnet/tx/17ba0dc01186bb1cffea78a9e98a1efeabe7c737af00c0575580cf67f2f426cb) |
+| USDC sent to an XLM invoice, refunded in USDC | [`94856195…9693df58`](https://stellar.expert/explorer/testnet/tx/94856195cf82b72545adf0237a74376af77f7e1673ea50fa736cbb879693df58) |
+| One payout to three parties: merchant 1.75, seller 0.2, platform 0.05 XLM | [`2530aefc…8fc92fa9`](https://stellar.expert/explorer/testnet/tx/2530aefc312be432a190619bc1647fa2d8584877f34b5bfdf24fd5758fc92fa9) |
+| Invoice priced at 0.25 USD (2.0675169 XLM at the live rate), paid by a wallet-signed transaction relayed by the server | [`2aed3de5…386351ff`](https://stellar.expert/explorer/testnet/tx/2aed3de5d5d303acbb71017c59c412c3911100ce2d655d80265c2070386351ff) |
+| Customer deposit address: two USDC deposits (0.3 + 0.45) swept to the merchant in one payout | [`427d09d5…4b39b506`](https://stellar.expert/explorer/testnet/tx/427d09d56ebf3ab11245bf2ce4edf665e005ff8a88d5a2fc4f48ff984b39b506) |
+| Prepaid tab: the single 0.32 XLM top-up that paid for six requests | [`27f93026…8fadeb00`](https://stellar.expert/explorer/testnet/tx/27f9302635bd22c1ee5857451132e7151e97ba831176888cd1c219978fadeb00) |
+| Prepaid tab closed: the unspent 0.02 XLM returned to the funder | [`3c3169b4…5dccfc48`](https://stellar.expert/explorer/testnet/tx/3c3169b474f001d47e9324629c87b5eacfa7890aaa549d43fcb0f8fd5dccfc48) |
+| Prepaid tab closed: the 0.30 XLM that was spent, paid out to the service | [`13acee10…3c27b662`](https://stellar.expert/explorer/testnet/tx/13acee106cf0f8d7a7a5311d9c511f31d0bb02bbec1a426b75fc546e3c27b662) |
+| 0.1 XLM sent to the closed tab, refunded automatically | [`ea4e124f…0a81541b`](https://stellar.expert/explorer/testnet/tx/ea4e124ffd265af960486414a10aa7a2182c0a875d72127076ed71a60a81541b) |
+| Pay-per-request: an agent's 0.05 XLM payment that unlocked a 200 | [`28474837…325848dc`](https://stellar.expert/explorer/testnet/tx/284748379b9e01f4ec030859a787ab30e770a1a5c3d8083de4fcfd2b325848dc) |
+| **Enforced contract:** one `settle` paying the three recipients recorded for the invoice (merchant 87.5 %, platform 2.5 %, seller 10 %) | [`083b20f5…e370e981`](https://stellar.expert/explorer/testnet/tx/083b20f5f0781e32ae385180c468ce9c760d2e1310cc7268e874c76ee370e981) |
+| Enforced contract: merchant-requested refund of 0.5 XLM, sent by the contract to the payer | [`973c13b6…d180b365`](https://stellar.expert/explorer/testnet/tx/973c13b6fdee202c69866103d9c4cb3f5b11a2cab1ee0182af7d3d8fd180b365) |
+| Enforced contract: the rest of that invoice (1.0 XLM) paid out | [`3c296bb3…6cf09a8d`](https://stellar.expert/explorer/testnet/tx/3c296bb366b02f8d68c8146c9a8a40399cc6d62b64c7d6e80baa0b596cf09a8d) |
+| Enforced contract: USDC deposit address, two deposits (0.4 + 0.25) credited and swept in one payout | [`55b0f256…7d9ede91`](https://stellar.expert/explorer/testnet/tx/55b0f25603310bb1be08d11e3e1da7803430a8c91180a71b7b1aa1807d9ede91) |
+| Payment to an address of no invoice, returned without ever being credited | [`317a2276…7cc90bc9`](https://stellar.expert/explorer/testnet/tx/317a2276607e1d8d591366e87960730ee6b1e5fb931007d014ba14bc7cc90bc9) |
+| **x402:** the official x402 client pays 0.01 USDC and gets its 200 in the same request | [`27cd20dc…d28763da`](https://stellar.expert/explorer/testnet/tx/27cd20dc259c98af8ace4e1b1e649f4de4cde8b8bec24dcbc33228cfd28763da) |
+| SDK: invoice paid, 0.4 XLM refunded on request, 1.1 XLM paid out | [`558c6e6b…5bd240d9`](https://stellar.expert/explorer/testnet/tx/558c6e6bf48c30252393a53185dd448e4790606dace5a66073a73cf05bd240d9) / [`48e93875…1bf617e5`](https://stellar.expert/explorer/testnet/tx/48e938755422ebdb408e154fb93310ff79fbfd6cf6c06328d28a8c6a1bf617e5) / [`08004f94…d817702a`](https://stellar.expert/explorer/testnet/tx/08004f943ca2539a6414a2183912b4b2b2ba08ab69bed157d549e1f0d817702a) |
+| **Subscription** (0.2 XLM per period): first payment, `PENDING` → `ACTIVE` | [`9003cfd4…a2437a9d`](https://stellar.expert/explorer/testnet/tx/9003cfd4b1744aa0f8cd8270fd8c7d1bd79e3ab2cec7d5b7ad6c2a76a2437a9d) |
+| Subscription: left to lapse, then 0.3 XLM sent: `LAPSED` → `ACTIVE`, 0.1 XLM carried towards the next period | [`453b6667…1a97f835`](https://stellar.expert/explorer/testnet/tx/453b66674e6fe8607eb1c16acb26b3e310321de31f86a85908d66ead1a97f835) |
+| Subscription: the 0.5 XLM received, paid out to the merchant | [`ed3b8e21…a29efe93`](https://stellar.expert/explorer/testnet/tx/ed3b8e216fc9a2949bf63dcb3ec01d7554f08d1ea604196c8f7eaafaa29efe93) |
+| **Derived address:** computed offline by the SDK, then registered and paid: `PAID` | [`17539008…0a445e9b`](https://stellar.expert/explorer/testnet/tx/175390088a5d03e51ef501087432d9aac97fc3e5bd1c64c19d62a1bf0a445e9b) |
+| Derived address paid **before** it was registered (0.25 XLM, held), then registered for 0.2 XLM: credited as `OVERPAID` | [`587880a1…89cc7387`](https://stellar.expert/explorer/testnet/tx/587880a15df1590dc553d0215f923a94f2d7201fa7198651735160d189cc7387) |
+| …and the 0.05 XLM above the price refunded | [`04581261…20ab33b6`](https://stellar.expert/explorer/testnet/tx/04581261c6a50bfa0ab2a832873681da8a18ddaaa67b121d589464ff20ab33b6) |
+| A second unregistered address paid 0.15 XLM and never registered: returned when the one-minute hold ended | [`d533e9be…4dfaffda`](https://stellar.expert/explorer/testnet/tx/d533e9bec3451acd16534d5cc08aec450fdc4ce96145c4099c72a93a4dfaffda) / [`11a4c6e8…e3dbe00d`](https://stellar.expert/explorer/testnet/tx/11a4c6e8068a01346c9c7551f520977c0a90b1b561990143c589e091e3dbe00d) |
+| **The lab** (`/lab`), 27 Dec: a treasury of its own, [`CDBHBQ4S…47SBRBOP`](https://stellar.expert/explorer/testnet/contract/CDBHBQ4S34WTD3LXRX3PF3TL6BJOND6AWT2CCGFKLL6Q673C47SBRBOP), running the live treasury's code. Deployed, a 10 XLM invoice paid 12 XLM, recorded by the operator, whose key was then discarded | [`8ef7de2c…93339504`](https://stellar.expert/explorer/testnet/tx/8ef7de2ca6fbe6d8804a948053e5b6898a839638e57dc5c8a032d9cc93339504) / [`e088c9bb…91f3de59`](https://stellar.expert/explorer/testnet/tx/e088c9bb02e8299ec5d466bed3242ad494b96fea33ca3c8ca78547b391f3de59) / [`aecc3e33…2f37902a`](https://stellar.expert/explorer/testnet/tx/aecc3e33081fa0437df72ed4b1690ccee231a1adaaabf9fc10070ef52f37902a) |
+| The lab, five minutes later, from the browser: the merchant collected 10 XLM and the payer took back 2 XLM, each signing alone | [`b2f34b9a…567eafdc`](https://stellar.expert/explorer/testnet/tx/b2f34b9ac42ee50e1f2bd6bc44d6fe5880d67c06bedd5be7acc3b3a6567eafdc) / [`81ff3b3a…071e6bc4`](https://stellar.expert/explorer/testnet/tx/81ff3b3ac890f9b303e8b0b03ccc73e3d378db254c0c11c5a128fe11071e6bc4) |
+| **Operator gone**, on a separate treasury [`CDOQOP6U…XDHCZ`](https://stellar.expert/explorer/testnet/contract/CDOQOP6UKS5UPVL6Y4MJNQLSQVSIXKJQRMF2VTG2HO5GU3F5YXBXDHCZ) set to 5 minutes of silence, server stopped. A prepaid tab of 0.5 XLM with 0.2 spent: the merchant collected the 0.2 with its own key | [`23c6d3e2…edff3f61`](https://stellar.expert/explorer/testnet/tx/23c6d3e27497fe654f8e04da63fdbe68259bd01eeec51fea79c8e722edff3f61) |
+| The tab's funder took back the unspent 0.3, signing alone | [`14ee9a78…2d83f684`](https://stellar.expert/explorer/testnet/tx/14ee9a783f6e82abc2b1a3998631b2f15491a264e1471a5068f9b31b2d83f684) |
+| A paid 0.3 XLM invoice: the payer's reclaim was refused by the contract, the merchant collected it | [`3b5940b3…576ce6ed`](https://stellar.expert/explorer/testnet/tx/3b5940b364908409f189d0d1e6d2e82d9f094e40c835dda76fc57688576ce6ed) |
+| A 0.25 XLM payment sent after the server had stopped ([`78cdfb69…870c9d24`](https://stellar.expert/explorer/testnet/tx/78cdfb69ac8397ce72e8b3a05eb1edde4298673412cf637e2d0774bd870c9d24)), noted by the watchtower | [`0b18730f…6cbc9f79`](https://stellar.expert/explorer/testnet/tx/0b18730fd6b0246d1dfdf95d3b58264e771acfc5d875c2ff99141c866cbc9f79) |
+| Its sender took it back after the silence; a second attempt was refused | [`59c5e038…904a1245`](https://stellar.expert/explorer/testnet/tx/59c5e03833f47b7ec20686ee22d896511afca0483aed67ad808f1777904a1245) |
+| An earlier version, same treasury: a payer took back a whole 0.5 XLM payment | [`22558290…3e8bc975`](https://stellar.expert/explorer/testnet/tx/22558290fcc37b060dafb37f7453f35e7ee11c0ce5107e028b5eaedb3e8bc975) |
+| Main treasury after the upgrade: a deposit to an unknown id returned with `give_back`, which also blocks any later note for it | [`5c0c80fc…8784f550`](https://stellar.expert/explorer/testnet/tx/5c0c80fc552b9fe7c6c1341f6954a81dd8e027d758903c20901edbf78784f550) |
+| **Example shop:** a $0.10 order paid as 0.868033 XLM; the shop released the licence key on the signed webhook | [`a75e36dd…ff3423f4`](https://stellar.expert/explorer/testnet/tx/a75e36ddc3adb9cd092e950f8a8983cc00f229a0974239202292217cff3423f4) |
+| Example shop: 0.5 XLM membership payment that opened the members-only page | [`64237c40…3b96eefb`](https://stellar.expert/explorer/testnet/tx/64237c402ea60dc49b912d430d26ef2e4f917f79dadfd339f1acdf9b3b96eefb) |
+
+Rows above the bold ones were made before the contract was upgraded to enforce payout rules; the address is
+the same.
+
+Open a payment tx and look at the `transfer` event: the `to` topic is the base `C...` treasury and the data
+map carries `to_muxed_id`, which is the invoice.
+
+Earlier runs used a first version of the treasury without split payouts, at
+[`CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U`](https://stellar.expert/explorer/testnet/contract/CANUDOPGFVE23TRW4YNSY3HSUKUJ6DM2ZY5YSLJJ3UJ3UAJLAPY2EI5U). The USDC invoice
+([`89fc332a…f9c22215`](https://stellar.expert/explorer/testnet/tx/89fc332a889a25d0d0a1873117750ba251b617dd4445a5e935d1faa5f9c22215)) and its USDC payout
+([`0a038ee6…cdf614ea`](https://stellar.expert/explorer/testnet/tx/0a038ee61081166ca0f80ccac28bc432ed5b9a47f6a05d110bf50430cdf614ea)) were made there. It has been emptied.
+
+## Verify it on testnet
+
+**Dashboard.** `npm run demo`, open http://127.0.0.1:3000 and:
+
+1. Click **Create merchant** (the payout address is prefilled with the demo account).
+2. Click **Create invoice**, then **Checkout ↗** to open the customer's page.
+3. On the checkout page click **Pay … (test wallet)**. Within ~5–10 s it flips to a green tick; back on the
+   dashboard the row is `PAID` with a Stellar Expert link and a `DELIVERED` signed webhook.
+4. Click **Pay out** to sweep the funds from the treasury to the payout address.
+
+**Pay half** produces `UNDERPAID`; **Send extra** on a paid invoice produces `OVERPAID` and, a few seconds
+later, a "↩ refunded" link. Fill in **Split with address** to see a multi-party payout, and open
+**Pay-per-request demo** for the HTTP 402 flow.
+For USDC invoices run `npm run fund:usdc` once: it gives the demo payer testnet USDC by swapping test XLM.
+
+**CLI (no browser).**
+
+```bash
+npm run demo:e2e
+```
+
+Creates a merchant and an invoice, round-trips the `W...` address through `/api/decode`, submits a real SAC
+transfer, waits for the poller, checks the webhook HMAC, then pays the merchant out of the treasury and checks
+the `invoice.settled` webhook. It prints both tx hashes.
+
+**Your own wallet.** Send the invoice's asset to its `W...` address from a wallet/SDK that supports CAP-84
+(e.g. `@stellar/stellar-sdk` ≥ 17). The poller picks it up the same way.
+
+**curl.**
+
+```bash
+KEY=$(curl -s localhost:3000/api/merchants -H 'content-type: application/json' \
+  -d '{"name":"My Shop","payoutAddress":"G...your account..."}' | jq -r .apiKey)
+
+curl -s localhost:3000/api/invoices -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{
+  "orderRef": "ORDER-1", "asset": "USDC", "expectedAmount": "12.50",
+  "webhookUrl": "http://127.0.0.1:3000/api/demo-webhook"
+}'
+# open http://127.0.0.1:3000/pay/<id>, or:
+curl -s -X POST localhost:3000/api/invoices/<id>/pay-test
+curl -s localhost:3000/api/invoices -H "authorization: Bearer $KEY"
+curl -s -X POST localhost:3000/api/invoices/<id>/settle -H "authorization: Bearer $KEY"
+```
