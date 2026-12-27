@@ -1,0 +1,5 @@
+# The compiler the deployed treasury was built with. Pinned so that anyone, and CI, gets the same
+# bytes: `npm run verify:wasm` compares the build with the code the live treasury runs.
+[toolchain]
+channel = "1.98.1"
+targets = ["wasm32v1-none"]

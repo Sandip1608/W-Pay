@@ -1,0 +1,32 @@
+name: Contract build
+
+# Builds the treasury contract from source with the pinned compiler and CLI, and checks that the
+# result is byte for byte the code the treasury on testnet runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  same-code:
+    name: The deployed treasury runs this source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The same compiler as contracts/treasury/rust-toolchain.toml names.
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: wasm32v1-none
+      - uses: stellar/stellar-cli@v28.0.0
+      - run: stellar contract build
+        working-directory: contracts/treasury
+      - run: npm run verify:wasm

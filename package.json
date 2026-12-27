@@ -22,6 +22,7 @@
     "collect": "tsx scripts/collect.ts",
     "watchtower": "tsx scripts/watchtower.ts",
     "verify:evidence": "tsx scripts/verify-evidence.ts",
+    "verify:wasm": "tsx scripts/verify-wasm.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
