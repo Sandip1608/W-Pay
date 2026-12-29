@@ -1,7 +1,7 @@
 /**
  * Is the treasury on the network running the code in this repository? Builds nothing itself:
  *
- *   (cd contracts/treasury && stellar contract build)   # stellar-cli 28.0.0, Rust from rust-toolchain.toml
+ *   (cd contracts/treasury && stellar contract build)   # stellar-cli 30.1.0, Rust from rust-toolchain.toml
  *   npm run verify:wasm
  *
  * It hashes the Wasm file the build produced and compares it with the code hash of the treasury

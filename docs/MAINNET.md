@@ -22,7 +22,8 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
    and refunds. Fund it with about 30 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
    testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 16.9 XLM for the first 90-day extension that keeps
    the contract alive (another falls due about every 60 days) (see [COSTS.md](COSTS.md)). Mainnet fees can differ.
-2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`.
+2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`, with
+   stellar-cli 30 or newer (the contract uses Protocol 30's ML-DSA check, and soroban-sdk 30 refuses older CLIs).
 3. **Work out the treasury address** before deploying, so the configuration can be written first:
    `npm run treasury:address -- G...OPERATOR mainnet`
 4. **Write `.env`:**
@@ -65,6 +66,10 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
   the per-invoice fees.
 - **The admin can upgrade the contract.** Today the admin and the operator are the same account. Before
   holding meaningful sums, move the admin role to a multisig account.
+- **Set a guardian.** `npx tsx scripts/treasury.ts guardian-new` on an offline machine makes an ML-DSA-65
+  seed; `set-guardian` then makes every later upgrade need that key's signature as well as the admin's.
+  This cannot be undone by the admin, and a lost seed means the code can never be changed again: keep two
+  copies in separate places before you run it.
 - **One instance.** The service is a single process with a SQLite file. Run exactly one against a treasury,
   on a disk that survives restarts, and back the file up.
 - **Fiat prices** come from one public price feed. For real invoices use your own source (`PRICE_API_URL`)

@@ -2,7 +2,12 @@
  * Treasury contract ops against the configured network (testnet by default).
  *
  *   tsx scripts/treasury.ts deploy              upload wasm + deploy at TREASURY_CONTRACT_ID (idempotent)
- *   tsx scripts/treasury.ts upgrade             upload the built wasm and switch the deployed treasury to it (admin)
+ *   tsx scripts/treasury.ts upgrade             upload the built wasm and switch the deployed treasury to it (admin,
+ *                                               and the guardian too once one is set)
+ *   tsx scripts/treasury.ts guardian            whether code changes need a post-quantum signature, and whose
+ *   tsx scripts/treasury.ts guardian-new        make a guardian seed (keep it offline; it is printed once)
+ *   tsx scripts/treasury.ts set-guardian        put code changes behind the TREASURY_GUARDIAN_SEED key (admin, once)
+ *   tsx scripts/treasury.ts rotate-guardian <new seed>   replace the guardian, signed by the current one (admin)
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
  *   tsx scripts/treasury.ts heartbeat           record that the operator is alive
  *   tsx scripts/treasury.ts reclaim-after <s>   seconds of operator silence after which payers may reclaim (admin)
@@ -13,6 +18,9 @@
  * The deployer and admin are the TREASURY_ADMIN_SECRET account (on testnet: DEMO_PAYER_SECRET). The deploy uses salt
  * sha256("w-pay-treasury-v2"), so the contract lands on the address `npm run setup` derived.
  * Build the wasm first: (cd contracts/treasury && stellar contract build)
+ *
+ * The guardian is an ML-DSA-65 key (src/guardian.ts). Its seed is read from TREASURY_GUARDIAN_SEED only by the
+ * commands that sign with it; the server never needs it and should never be given it.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -32,6 +40,15 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { loadConfig } from "../src/config";
+import {
+  APPROVE_GUARDIAN,
+  APPROVE_UPGRADE,
+  guardianKey,
+  guardianKeyHash,
+  guardianMessage,
+  guardianSign,
+  newGuardianSeed,
+} from "../src/guardian";
 import { deriveContractId, fromStroops, toStroops } from "../src/stellar";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,6 +106,37 @@ const view = async (method: string, ...args: xdr.ScVal[]): Promise<unknown> => {
 const balance = async (): Promise<bigint> =>
   BigInt((await view("balance", new Address(config.DEMO_ASSET_CONTRACT_ID).toScVal())) as bigint);
 
+const bytes = (b: Buffer): xdr.ScVal => xdr.ScVal.scvBytes(b);
+
+/** SHA-256 of the guardian's key as the contract holds it, or null if code changes need only the admin. */
+const guardianOnChain = async (): Promise<Buffer | null> => {
+  const stored = (await view("guardian")) as Uint8Array | null | undefined;
+  return stored ? Buffer.from(stored) : null;
+};
+
+const guardianSeed = (): string => {
+  const seed = process.env.TREASURY_GUARDIAN_SEED;
+  if (!seed) throw new Error("Set TREASURY_GUARDIAN_SEED to the guardian's seed (make one with `treasury.ts guardian-new`).");
+  return seed;
+};
+
+/**
+ * The guardian's approval of the next `action` on `subject`. The bytes are built here, from the network and the
+ * treasury's address, and then compared with what the contract says it expects, so the guardian never signs
+ * something it was merely handed.
+ */
+const approve = async (seed: string, action: number, subject: Buffer): Promise<{ key: Buffer; signature: Buffer }> => {
+  const key = guardianKey(seed);
+  const expected = await guardianOnChain();
+  if (!expected?.equals(guardianKeyHash(key))) throw new Error("TREASURY_GUARDIAN_SEED is not this treasury's guardian");
+  const nonce = BigInt((await view("guardian_nonce")) as bigint);
+  const message = guardianMessage(config.STELLAR_NETWORK_PASSPHRASE, treasury, nonce, action, subject);
+  const asked = Buffer.from((await view("guardian_message", nativeToScVal(action, { type: "u32" }), bytes(subject))) as Uint8Array);
+  if (!asked.equals(message)) throw new Error("the contract expects different bytes than the ones built here; not signing");
+  console.log(`   guardian signs approval no. ${nonce} (ML-DSA-65, ${message.length} bytes)`);
+  return { key, signature: guardianSign(seed, message) };
+};
+
 const [cmd, ...rest] = process.argv.slice(2);
 
 if (cmd === "deploy") {
@@ -122,13 +170,46 @@ if (cmd === "deploy") {
   const wasmHash = hash(wasm);
   console.log(`▸ upload wasm (${wasm.length} bytes, hash ${Buffer.from(wasmHash).toString("hex")})`);
   await submit(Operation.uploadContractWasm({ wasm }));
-  console.log(`▸ upgrade ${treasury}`);
-  await submit(new Contract(treasury).call("upgrade", xdr.ScVal.scvBytes(Buffer.from(wasmHash))));
+  // A treasury that predates the guardian has no such function, and then only the admin signs.
+  const guarded = await guardianOnChain().catch(() => null);
+  if (guarded) {
+    console.log(`▸ upgrade ${treasury}, signed by the admin and the guardian`);
+    const { key, signature } = await approve(guardianSeed(), APPROVE_UPGRADE, Buffer.from(wasmHash));
+    await submit(new Contract(treasury).call("upgrade_signed", bytes(Buffer.from(wasmHash)), bytes(key), bytes(signature)));
+  } else {
+    console.log(`▸ upgrade ${treasury}`);
+    await submit(new Contract(treasury).call("upgrade", bytes(Buffer.from(wasmHash))));
+  }
   const asset = new Address(config.DEMO_ASSET_CONTRACT_ID).toScVal();
   console.log(`✓ upgraded: operator ${String(await view("operator"))}`);
   console.log(
     `   balance ${fromStroops(await balance())}, credited to invoices ${fromStroops((await view("allocated", asset)) as bigint)}`,
   );
+} else if (cmd === "guardian") {
+  const stored = await guardianOnChain();
+  if (!stored) {
+    console.log("no guardian: the admin key alone can replace the contract's code");
+  } else {
+    console.log(`guardian set: code changes need an ML-DSA-65 signature from the key with SHA-256 ${stored.toString("hex")}`);
+    console.log(`approvals given so far: ${String(await view("guardian_nonce"))}`);
+  }
+} else if (cmd === "guardian-new") {
+  const seed = newGuardianSeed();
+  console.log(`TREASURY_GUARDIAN_SEED=${seed}`);
+  console.log(`public key SHA-256: ${guardianKeyHash(guardianKey(seed)).toString("hex")}`);
+  console.log("Keep the seed offline. Whoever holds it, together with the admin key, can replace the contract's code;");
+  console.log("if it is lost after `set-guardian`, the code can never be changed again.");
+} else if (cmd === "set-guardian") {
+  const key = guardianKey(guardianSeed());
+  console.log(`▸ set guardian ${guardianKeyHash(key).toString("hex")} on ${treasury}`);
+  await submit(new Contract(treasury).call("set_guardian", bytes(key)));
+  console.log(`✓ guardian = ${(await guardianOnChain())?.toString("hex")}`);
+} else if (cmd === "rotate-guardian") {
+  const next = guardianKey(rest[0] ?? "");
+  console.log(`▸ replace the guardian with ${guardianKeyHash(next).toString("hex")}`);
+  const { key, signature } = await approve(guardianSeed(), APPROVE_GUARDIAN, guardianKeyHash(next));
+  await submit(new Contract(treasury).call("rotate_guardian", bytes(key), bytes(signature), bytes(next)));
+  console.log(`✓ guardian = ${(await guardianOnChain())?.toString("hex")}`);
 } else if (cmd === "heartbeat") {
   console.log("▸ heartbeat");
   await submit(new Contract(treasury).call("heartbeat"));
@@ -175,7 +256,7 @@ if (cmd === "deploy") {
   if (before - after !== amount) throw new Error("balance delta does not equal the withdrawn amount");
 } else {
   console.error(
-    "usage: tsx scripts/treasury.ts deploy | upgrade | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | watchtower <G...> | safety",
+    "usage: tsx scripts/treasury.ts deploy | upgrade | guardian | guardian-new | set-guardian | rotate-guardian <seed> | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | watchtower <G...> | safety",
   );
   process.exit(1);
 }

@@ -13,12 +13,13 @@ Not audited. This is our own review.
 | **Payer** | Their own wallet key | Pay an invoice's `W...` address. After the operator has been silent for the waiting period: take back what they paid and the invoice does not owe its recipients (`reclaim`), or a payment the watchtower noted (`reclaim_noted`) | Take back more than they paid, or the part reported as earned by the merchant. Act while the operator is active |
 | **Recipient** (merchant, seller, platform) | Their own payout key | Receive payouts. After the same silence: have the invoice pay out what it owes, to all its recipients in their recorded shares (`collect`) | Change the shares. Collect more than is owed, or twice. Act while the operator is active |
 | **Operator** (the server's key) | One hot key | Record a deposit against an invoice (`credit`), pay an invoice out to its recorded recipients (`settle`), refund a payer up to what that payer paid (`refund`), return money not credited to any invoice (`withdraw`, `give_back`), report what an invoice has earned (`confirm`) | Send an invoice's money to any address that is not one of its recipients or payers. Change an invoice's payout terms after its first deposit. Withdraw money that is credited to an invoice |
-| **Admin** | One key, meant for cold storage | Appoint the operator and the watchtower, set the waiting period (5 minutes to 90 days), replace the contract's code (`upgrade`) | Nothing is out of its reach: see "What is trusted" |
+| **Admin** | One key, meant for cold storage | Appoint the operator and the watchtower, set the waiting period (5 minutes to 90 days), replace the contract's code (`upgrade`), put code changes behind a guardian (`set_guardian`, once) | Once a guardian is set: replace the code, or the guardian, by itself. Before that nothing is out of its reach: see "What is trusted" |
+| **Guardian** (optional) | An ML-DSA-65 key, kept offline | Approve one code change or its own replacement at a time, by signing the code's hash for this treasury, this network and the next approval number | Act without the admin's signature. Move money or change any setting. Approve anything twice |
 | **Watchtower** | A key kept apart from the operator | Note a deposit the operator has not recorded, so its sender can take it back after the silence | Move money. Note a deposit the operator already recorded |
 | **Anyone else** | Nothing | Read everything | Call anything that moves money or changes a setting |
 
 `/lab` on a running demo tries nine of the "cannot" entries against a real treasury and shows the
-network's answer to each. The contract's 33 tests cover the rest.
+network's answer to each. The contract's 41 tests cover the rest.
 
 ## What is trusted
 
@@ -35,6 +36,14 @@ network's answer to each. The contract's 33 tests cover the rest.
 3. **The admin key.** `upgrade` can replace the code, and with it every rule here. Today the admin
    and the operator are the same account. Before a treasury holds meaningful sums the admin role
    should move to a multisig account (`docs/MAINNET.md`); a timelock on upgrades is not built.
+   The admin can narrow this trust with a **guardian**: after `set_guardian`, the code changes only
+   through `upgrade_signed`, which needs the admin's signature and an ML-DSA-65 signature over
+   network id ‖ treasury address ‖ approval number ‖ action ‖ code hash, verified by the network
+   (Protocol 30, CAP-87). The admin cannot remove or replace the guardian without the guardian's
+   own signature. What that leaves trusted: the admin and the guardian acting together, and the
+   guardian's seed not being lost, because without it the code can never change again. The main
+   testnet treasury has no guardian set; the mechanism was run on a trial treasury
+   ([Evidence](EVIDENCE.md)).
 4. **The watchtower, for money not credited to an invoice.** A dishonest watchtower could note a
    deposit that never happened, and after the operator's silence its named sender could take that
    amount out of money that is not credited to any invoice. Credited money is out of its reach.

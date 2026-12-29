@@ -48,7 +48,8 @@
   not settled automatically unless `AUTO_SETTLE=true`. x402 payments are not written to the invoice tables.
 - One treasury serves every merchant and the operator holds the funds until payout. The contract limits what
   the operator key can do with credited money, but the service still decides which deposit belongs to which
-  invoice, and the admin key can upgrade the contract.
+  invoice, and the admin key can upgrade the contract. A guardian (a post-quantum key that must co-sign
+  every upgrade) is built and was run on a trial treasury, but is not set on the main one.
 - No backfill beyond RPC retention: if the service is down longer than the RPC event window, deposits in the
   gap are skipped (and logged). A production build would backfill from an indexer or archive RPC.
 - Partial payments made before an invoice expired are kept until the merchant refunds them. No classic `M...` / memo matching — CAP-84 only.

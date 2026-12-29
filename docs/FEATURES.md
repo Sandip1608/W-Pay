@@ -185,7 +185,8 @@ changed payout terms (`#3`).
 
 What this does not remove: the service is still the one that says which deposit belongs to which invoice, and
 the terms are written at the first credit, not when the invoice is created. The admin key can still upgrade
-the contract's code. A prepaid tab's spent/unspent split is decided by the service's database; the contract
+the contract's code, unless a guardian is set: then an upgrade also needs a post-quantum (ML-DSA-65)
+signature that the network verifies ([Threat model](THREAT-MODEL.md)). A prepaid tab's spent/unspent split is decided by the service's database; the contract
 only guarantees that the unspent part can go back to nobody but the funder.
 
 ### 6. Refunds on request

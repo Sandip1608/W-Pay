@@ -9,8 +9,9 @@ its own payment address, each sale is split between the seller and the platform 
 platform disappears, sellers and buyers take what is theirs without it.
 
 Built on **Protocol 30 / CAP-84 muxed contract addresses**: one treasury contract (`C...`) becomes unlimited
-invoice addresses (`W...` = `C...` + a `uint64` id). No memos, no account per customer. Built for *Stellar
-Hacks: Full Orbit*. Runs on testnet.
+invoice addresses (`W...` = `C...` + a `uint64` id). No memos, no account per customer. The contract's code
+can be put behind a post-quantum key as well, checked by the network itself (**CAP-87**, ML-DSA, also new in
+Protocol 30). Built for *Stellar Hacks: Full Orbit*. Runs on testnet.
 
 ```bash
 npm install && npm run demo      # → http://127.0.0.1:3000
@@ -30,7 +31,7 @@ treasury address, and starts the API, the dashboard and the hosted checkout page
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare. |
 | **Try the operator-gone lab** | Open `/lab` on a demo started with `DEMO_LAB=true`: a real treasury whose operator key was thrown away. Collect as the merchant, take back the overpayment as the payer, then run nine theft attempts and read the network's answer to each. |
 | **Check every claim, with no key** | `npm run verify:evidence` looks up every transaction and contract this repository cites on Stellar's public Horizon and RPC. `npm run verify:wasm` checks that the treasury on testnet runs the contract in this repository, byte for byte. |
-| **Tests** | `npm run check`: typecheck, lint and 107 service tests, no network needed. `(cd contracts/treasury && cargo test)`: 33 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
+| **Tests** | `npm run check`: typecheck, lint and 111 service tests, no network needed. `(cd contracts/treasury && cargo test)`: 41 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
 | **On chain** | Treasury [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [docs/EVIDENCE.md](docs/EVIDENCE.md) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the submission period; the first commit is dated 25 December 2026. |
 | **What is not real** | [docs/LIMITS.md](docs/LIMITS.md) says which parts are testnet conveniences and what is not built. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) says what is still trusted. |
@@ -92,6 +93,24 @@ One run, 27 December 2026, on treasury [`CDBHBQ4S…47SBRBOP`](https://stellar.e
 paid [`e088c9bb…91f3de59`](https://stellar.expert/explorer/testnet/tx/e088c9bb02e8299ec5d466bed3242ad494b96fea33ca3c8ca78547b391f3de59), recorded [`aecc3e33…2f37902a`](https://stellar.expert/explorer/testnet/tx/aecc3e33081fa0437df72ed4b1690ccee231a1adaaabf9fc10070ef52f37902a),
 then with no operator: the merchant collected 10 XLM [`b2f34b9a…567eafdc`](https://stellar.expert/explorer/testnet/tx/b2f34b9ac42ee50e1f2bd6bc44d6fe5880d67c06bedd5be7acc3b3a6567eafdc) and the payer took back 2 XLM [`81ff3b3a…071e6bc4`](https://stellar.expert/explorer/testnet/tx/81ff3b3ac890f9b303e8b0b03ccc73e3d378db254c0c11c5a128fe11071e6bc4).
 The same two calls from a terminal, talking only to Stellar's RPC: `npm run collect` and `npm run reclaim`.
+
+### The last trusted key, behind a post-quantum signature
+
+Everything above is enforced by the contract's code, so the key that can replace that code is the one that
+matters most. The admin can put it behind a second key, the **guardian**: an ML-DSA-65 key (FIPS 204) kept
+offline. From then on the code changes only with the admin's signature and the guardian's signature on that
+exact code hash, for that treasury, on that network, usable once. The contract checks it with the network's
+own ML-DSA verification, which Protocol 30 added (CAP-87). A stolen admin key, or one day a forged Ed25519
+signature, is then not enough to rewrite the rules.
+
+Run on testnet on 29 December 2026, on a trial treasury [`CCZMV3XE…45YLBD76`](https://stellar.expert/explorer/testnet/contract/CCZMV3XEKRPPKXE62DG3PMGME3XYOLG3F32JTWPAHZIRXIBG45YLBD76)
+running the same code as the main one: guardian set [`721e8b77…bfd8c3c3`](https://stellar.expert/explorer/testnet/tx/721e8b77c74269a658c6ea4865cb97bb3f1862d0c62e3fee599b6f65bfd8c3c3),
+code replaced with both signatures [`e278efc9…f750793f`](https://stellar.expert/explorer/testnet/tx/e278efc9bc3393f433c2e823e3f9d34ae83a08832c5abfe7d41ee7eff750793f) for 0.0035 XLM,
+guardian replaced with its own approval [`3df54adf…7de78fdb`](https://stellar.expert/explorer/testnet/tx/3df54adf551582cf506ad147fb9a4e199f2fd8cb9a898008328c4f037de78fdb).
+The admin's plain `upgrade`, a replayed approval, another ML-DSA key and an approval of different code were
+each refused in simulation. The main treasury runs this code with no guardian set yet: setting one cannot be
+undone by the admin, so it is a decision for whoever will keep the key
+([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)).
 
 ## Who it is for
 
@@ -157,7 +176,7 @@ been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind each f
 | What | Value |
 | --- | --- |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
-| Treasury wasm hash | `ec2d86f5b39297c4de92c71190ebba4005dc5642170bb84dc50f7ff523549347` |
+| Treasury wasm hash | `1d5aab35a36a022cfebc4e0fcb33dbfb67aaa5fc7347de96db7028afe2e39853` |
 | One sale paid out to three parties (merchant 87.5 %, platform 2.5 %, seller 10 %) | [`083b20f5…e370e981`](https://stellar.expert/explorer/testnet/tx/083b20f5f0781e32ae385180c468ce9c760d2e1310cc7268e874c76ee370e981) |
 | Overpayment: the excess refunded to the payer | [`64b57ba9…489163cf`](https://stellar.expert/explorer/testnet/tx/64b57ba9712fa677c908ed30c83c97301e95de1fa487c26f05895e76489163cf) |
 

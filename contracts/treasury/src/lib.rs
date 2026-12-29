@@ -19,11 +19,13 @@
 //!
 //! What stays trusted: the operator's attestation of *which* deposit belongs to which invoice
 //! (anyone can check it against the token's transfer events, which carry `to_muxed_id`), and the
-//! admin's `upgrade`, which can replace this code.
+//! admin's `upgrade`, which can replace this code. The admin can put that last power behind a
+//! second, post-quantum key (the *guardian*, ML-DSA-65, verified by the network since Protocol 30,
+//! CAP-87): from then on the code changes only with the admin's signature *and* the guardian's.
 #![no_std]
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, BytesN, Env, Vec,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, Vec,
 };
 
 const DAY: u32 = 17_280; // ledgers, at about 5 s each
@@ -35,6 +37,12 @@ const MAX_RECIPIENTS: u32 = 6;
 const RECLAIM_AFTER_DEFAULT: u64 = 14 * 24 * 3600;
 const RECLAIM_AFTER_MIN: u64 = 300;
 const RECLAIM_AFTER_MAX: u64 = 90 * 24 * 3600;
+/// The FIPS 204 context string of every guardian signature, so a signature made for anything else
+/// is never one for this contract.
+const GUARDIAN_CONTEXT: &[u8] = b"w-pay treasury guardian v1";
+/// What a guardian signature approves: new code, or a new guardian.
+const APPROVE_UPGRADE: u8 = 1;
+const APPROVE_GUARDIAN: u8 = 2;
 
 #[contracttype]
 enum DataKey {
@@ -58,6 +66,11 @@ enum DataKey {
     Watchtower,
     /// A deposit noted by the watchtower, by its reference.
     Note(BytesN<32>),
+    /// SHA-256 of the guardian's ML-DSA-65 public key. While it is set, the code changes only
+    /// with the guardian's signature.
+    Guardian,
+    /// How many approvals the guardian has given; each signature names the next number.
+    GuardianNonce,
 }
 
 /// On-chain record of one invoice: who gets paid, and how much has moved.
@@ -118,6 +131,10 @@ pub enum Error {
     UnknownNote = 10,
     /// The operator dealt with this deposit after all: the note is void.
     AlreadyHandled = 11,
+    /// A guardian is set: the code changes only through `upgrade_signed`.
+    GuardianRequired = 12,
+    /// No guardian is set, or the key presented is not the guardian's.
+    NotGuardian = 13,
 }
 
 #[contractevent]
@@ -161,8 +178,66 @@ pub struct Reclaimed {
     pub amount: i128,
 }
 
+#[contractevent]
+pub struct GuardianSet {
+    /// SHA-256 of the guardian's public key.
+    pub key_hash: BytesN<32>,
+}
+
 #[contract]
 pub struct Treasury;
+
+/// The bytes a guardian signs to approve one thing, once, for this treasury on this network:
+/// network id (32) ‖ this contract's address as XDR (40) ‖ nonce (8, big-endian) ‖ action (1) ‖
+/// subject (32: the new code's hash, or the SHA-256 of the new guardian key).
+fn guardian_message(env: &Env, nonce: u64, action: u8, subject: &BytesN<32>) -> Bytes {
+    let mut message = Bytes::from_array(env, &env.ledger().network_id().to_array());
+    message.append(&env.current_contract_address().to_xdr(env));
+    message.extend_from_array(&nonce.to_be_bytes());
+    message.push_back(action);
+    message.extend_from_array(&subject.to_array());
+    message
+}
+
+fn guardian_nonce_of(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::GuardianNonce)
+        .unwrap_or(0)
+}
+
+/// Checks that `key` is the guardian's and that `signature` is its ML-DSA-65 signature approving
+/// `action` on `subject` with the next nonce, then uses that nonce up. Anything else stops the
+/// call: a wrong key with `NotGuardian`, a wrong signature inside the network's verification.
+fn require_guardian(
+    env: &Env,
+    key: &BytesN<1952>,
+    signature: &BytesN<3309>,
+    action: u8,
+    subject: &BytesN<32>,
+) {
+    let expected: Option<BytesN<32>> = env.storage().instance().get(&DataKey::Guardian);
+    let presented: BytesN<32> = env.crypto().sha256(&key.clone().into()).into();
+    if expected != Some(presented) {
+        panic_with_error!(env, Error::NotGuardian);
+    }
+    let nonce = guardian_nonce_of(env);
+    env.crypto().ml_dsa_65_verify(
+        key,
+        &guardian_message(env, nonce, action, subject),
+        signature,
+        &Bytes::from_slice(env, GUARDIAN_CONTEXT),
+    );
+    env.storage()
+        .instance()
+        .set(&DataKey::GuardianNonce, &(nonce + 1));
+}
+
+fn store_guardian(env: &Env, key: &BytesN<1952>) {
+    let key_hash: BytesN<32> = env.crypto().sha256(&key.clone().into()).into();
+    env.storage().instance().set(&DataKey::Guardian, &key_hash);
+    GuardianSet { key_hash }.publish(env);
+}
 
 fn keep(env: &Env, key: &DataKey) {
     env.storage()
@@ -701,9 +776,67 @@ impl Treasury {
         token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
     }
 
-    /// Admin-only code upgrade, so the treasury address never has to change.
+    /// SHA-256 of the guardian's ML-DSA-65 public key, if a guardian is set.
+    pub fn guardian(env: Env) -> Option<BytesN<32>> {
+        env.storage().instance().get(&DataKey::Guardian)
+    }
+
+    /// The number the guardian's next signature must name.
+    pub fn guardian_nonce(env: Env) -> u64 {
+        guardian_nonce_of(&env)
+    }
+
+    /// The exact bytes the guardian signs to approve `action` (1: new code, 2: new guardian) on
+    /// `subject` next, so a signer can ask the contract instead of rebuilding them.
+    pub fn guardian_message(env: Env, action: u32, subject: BytesN<32>) -> Bytes {
+        guardian_message(&env, guardian_nonce_of(&env), action as u8, &subject)
+    }
+
+    /// Admin-only, and only once: put code changes behind a post-quantum key. From here on the
+    /// admin alone can neither change the code nor take the guardian away.
+    pub fn set_guardian(env: Env, key: BytesN<1952>) {
+        Self::admin(env.clone()).require_auth();
+        if env.storage().instance().has(&DataKey::Guardian) {
+            panic_with_error!(&env, Error::GuardianRequired);
+        }
+        store_guardian(&env, &key);
+    }
+
+    /// Replace the guardian: the admin signs, and the current guardian signs the SHA-256 of the
+    /// new key.
+    pub fn rotate_guardian(
+        env: Env,
+        current: BytesN<1952>,
+        signature: BytesN<3309>,
+        new_key: BytesN<1952>,
+    ) {
+        Self::admin(env.clone()).require_auth();
+        let subject: BytesN<32> = env.crypto().sha256(&new_key.clone().into()).into();
+        require_guardian(&env, &current, &signature, APPROVE_GUARDIAN, &subject);
+        store_guardian(&env, &new_key);
+    }
+
+    /// Code upgrade once a guardian is set: the admin signs the transaction and the guardian
+    /// signs this exact code hash for this treasury, this network and this one use.
+    pub fn upgrade_signed(
+        env: Env,
+        wasm_hash: BytesN<32>,
+        guardian: BytesN<1952>,
+        signature: BytesN<3309>,
+    ) {
+        Self::admin(env.clone()).require_auth();
+        require_guardian(&env, &guardian, &signature, APPROVE_UPGRADE, &wasm_hash);
+        #[allow(deprecated)]
+        env.deployer().update_current_contract_wasm(wasm_hash);
+    }
+
+    /// Admin-only code upgrade, so the treasury address never has to change. Refused once a
+    /// guardian is set; `upgrade_signed` is the only way then.
     pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
         Self::admin(env.clone()).require_auth();
+        if env.storage().instance().has(&DataKey::Guardian) {
+            panic_with_error!(&env, Error::GuardianRequired);
+        }
         // The older name is kept on purpose: it is the call the deployed versions were tested with.
         #[allow(deprecated)]
         env.deployer().update_current_contract_wasm(wasm_hash);

@@ -1,8 +1,9 @@
 use super::*;
+use ml_dsa::{MlDsa65, SigningKey};
 use soroban_sdk::{
     testutils::{Address as _, MockAuth, MockAuthInvoke},
     token::{StellarAssetClient, TokenClient},
-    vec, Address, BytesN, Env, IntoVal, Vec,
+    vec, Address, Bytes, BytesN, Env, IntoVal, Vec,
 };
 
 struct Fixture<'a> {
@@ -770,4 +771,219 @@ fn an_operator_that_comes_back_cannot_return_a_deposit_its_sender_already_took_b
     assert!(!f.credit_earned(9, 50, 1, 50));
     assert_eq!(f.token.balance(&f.payer), 50);
     assert_eq!(f.treasury.allocated(&f.token.address), 0);
+}
+
+/// An ML-DSA-65 key pair made from a seed, standing in for the guardian's offline key.
+struct Guardian(u8);
+
+impl Guardian {
+    fn key(&self, env: &Env) -> BytesN<1952> {
+        let signing = SigningKey::<MlDsa65>::from_seed(&[self.0; 32].into());
+        let encoded = signing.expanded_key().verifying_key().encode();
+        BytesN::from_array(env, &encoded.as_slice().try_into().unwrap())
+    }
+    fn sign_with(&self, env: &Env, message: &Bytes, context: &[u8]) -> BytesN<3309> {
+        let mut bytes = [0u8; 256];
+        let bytes = &mut bytes[..message.len() as usize];
+        message.copy_into_slice(bytes);
+        let signing = SigningKey::<MlDsa65>::from_seed(&[self.0; 32].into());
+        let signature = signing
+            .expanded_key()
+            .sign_deterministic(bytes, context)
+            .unwrap();
+        BytesN::from_array(env, &signature.encode().as_slice().try_into().unwrap())
+    }
+    fn sign(&self, env: &Env, message: &Bytes) -> BytesN<3309> {
+        self.sign_with(env, message, GUARDIAN_CONTEXT)
+    }
+    /// The guardian's approval of the next `action` on `subject`, as the contract words it.
+    fn approve(&self, f: &Fixture, action: u8, subject: &BytesN<32>) -> BytesN<3309> {
+        let message = f.treasury.guardian_message(&(action as u32), subject);
+        self.sign(&f.env, &message)
+    }
+}
+
+fn key_hash(env: &Env, key: &BytesN<1952>) -> BytesN<32> {
+    env.crypto().sha256(&key.clone().into()).into()
+}
+
+/// The smallest contract the network accepts: an empty WebAssembly module with the one section
+/// a contract must carry, saying it was built for protocol 30.
+const OTHER_CODE: &[u8] = b"\0asm\x01\0\0\0\x00\x1e\x11contractenvmetav0\0\0\0\0\0\0\0\x1e\0\0\0\0";
+
+/// Uploads it, so there is real code to upgrade to.
+fn other_code(env: &Env) -> BytesN<32> {
+    env.deployer().upload_contract_wasm(OTHER_CODE)
+}
+
+#[test]
+fn only_the_admin_sets_a_guardian_and_only_once() {
+    let f = setup();
+    let guardian = Guardian(1);
+    assert_eq!(f.treasury.guardian(), None);
+    assert!(f.treasury.try_set_guardian(&guardian.key(&f.env)).is_err()); // not signed by the admin
+    let all = f.treasury.mock_all_auths();
+    all.set_guardian(&guardian.key(&f.env));
+    assert_eq!(
+        f.treasury.guardian(),
+        Some(key_hash(&f.env, &guardian.key(&f.env)))
+    );
+    // The admin cannot swap the guardian for a key of its own choosing.
+    assert_eq!(
+        all.try_set_guardian(&Guardian(2).key(&f.env)),
+        Err(Ok(Error::GuardianRequired.into()))
+    );
+}
+
+#[test]
+fn with_a_guardian_the_admin_alone_can_no_longer_change_the_code() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let code = other_code(&f.env);
+    all.set_guardian(&Guardian(1).key(&f.env));
+    assert_eq!(
+        all.try_upgrade(&code),
+        Err(Ok(Error::GuardianRequired.into()))
+    );
+}
+
+#[test]
+fn the_code_changes_with_the_admin_and_the_guardians_signature_on_that_exact_code() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let guardian = Guardian(1);
+    let key = guardian.key(&f.env);
+    let code = other_code(&f.env);
+    all.set_guardian(&key);
+    let signature = guardian.approve(&f, APPROVE_UPGRADE, &code);
+
+    // The guardian's signature without the admin's is not enough.
+    assert!(f
+        .treasury
+        .try_upgrade_signed(&code, &key, &signature)
+        .is_err());
+    // Nor is it an approval of any other code.
+    let another = BytesN::from_array(&f.env, &[9; 32]);
+    assert!(all.try_upgrade_signed(&another, &key, &signature).is_err());
+    assert_eq!(f.treasury.guardian_nonce(), 0);
+
+    all.upgrade_signed(&code, &key, &signature);
+}
+
+#[test]
+fn a_key_that_is_not_the_guardians_approves_nothing() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let code = other_code(&f.env);
+    let thief = Guardian(2);
+    // No guardian set: there is nothing to sign for.
+    let signature = thief.approve(&f, APPROVE_UPGRADE, &code);
+    assert_eq!(
+        all.try_upgrade_signed(&code, &thief.key(&f.env), &signature),
+        Err(Ok(Error::NotGuardian.into()))
+    );
+    all.set_guardian(&Guardian(1).key(&f.env));
+    // The thief's own key, validly signing the right message.
+    assert_eq!(
+        all.try_upgrade_signed(&code, &thief.key(&f.env), &signature),
+        Err(Ok(Error::NotGuardian.into()))
+    );
+    // The guardian's key with the thief's signature.
+    assert!(all
+        .try_upgrade_signed(&code, &Guardian(1).key(&f.env), &signature)
+        .is_err());
+}
+
+#[test]
+fn a_guardian_signature_is_for_one_use_one_purpose_and_this_treasury_only() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let guardian = Guardian(1);
+    let key = guardian.key(&f.env);
+    let code = other_code(&f.env);
+    all.set_guardian(&key);
+
+    // Signed with another context string, as a signature made for something else would be.
+    let message = f
+        .treasury
+        .guardian_message(&(APPROVE_UPGRADE as u32), &code);
+    let elsewhere = guardian.sign_with(&f.env, &message, b"another application");
+    assert!(all.try_upgrade_signed(&code, &key, &elsewhere).is_err());
+
+    // An approval of a new guardian is not an approval of new code, even for the same 32 bytes.
+    let as_guardian = guardian.approve(&f, APPROVE_GUARDIAN, &code);
+    assert!(all.try_upgrade_signed(&code, &key, &as_guardian).is_err());
+
+    // An approval made for another treasury with the same guardian does not work here.
+    let twin = TreasuryClient::new(&f.env, &f.env.register(Treasury, (f.admin.clone(),)));
+    twin.mock_all_auths().set_guardian(&key);
+    let for_twin = guardian.sign(
+        &f.env,
+        &twin.guardian_message(&(APPROVE_UPGRADE as u32), &code),
+    );
+    assert!(all.try_upgrade_signed(&code, &key, &for_twin).is_err());
+
+    // And each approval is used up: the same signature does not rotate the guardian twice.
+    let next = Guardian(3);
+    let subject = key_hash(&f.env, &next.key(&f.env));
+    let rotation = guardian.approve(&f, APPROVE_GUARDIAN, &subject);
+    all.rotate_guardian(&key, &rotation, &next.key(&f.env));
+    assert_eq!(f.treasury.guardian_nonce(), 1);
+    assert_eq!(f.treasury.guardian(), Some(subject));
+    assert!(all
+        .try_rotate_guardian(&key, &rotation, &next.key(&f.env))
+        .is_err());
+}
+
+#[test]
+fn the_guardian_is_replaced_only_with_its_own_signature_and_the_old_key_then_stops_working() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let old = Guardian(1);
+    let new = Guardian(2);
+    let code = other_code(&f.env);
+    all.set_guardian(&old.key(&f.env));
+    let subject = key_hash(&f.env, &new.key(&f.env));
+
+    // The new key cannot appoint itself, and the guardian's approval needs the admin as well.
+    let by_new = new.approve(&f, APPROVE_GUARDIAN, &subject);
+    assert_eq!(
+        all.try_rotate_guardian(&new.key(&f.env), &by_new, &new.key(&f.env)),
+        Err(Ok(Error::NotGuardian.into()))
+    );
+    let by_old = old.approve(&f, APPROVE_GUARDIAN, &subject);
+    assert!(f
+        .treasury
+        .try_rotate_guardian(&old.key(&f.env), &by_old, &new.key(&f.env))
+        .is_err());
+
+    all.rotate_guardian(&old.key(&f.env), &by_old, &new.key(&f.env));
+    let stale = old.approve(&f, APPROVE_UPGRADE, &code);
+    assert_eq!(
+        all.try_upgrade_signed(&code, &old.key(&f.env), &stale),
+        Err(Ok(Error::NotGuardian.into()))
+    );
+    let fresh = new.approve(&f, APPROVE_UPGRADE, &code);
+    all.upgrade_signed(&code, &new.key(&f.env), &fresh);
+}
+
+#[test]
+fn the_signed_bytes_name_the_network_the_treasury_the_nonce_the_action_and_the_subject() {
+    let f = setup();
+    let subject = BytesN::from_array(&f.env, &[5; 32]);
+    let message = f.treasury.guardian_message(&1, &subject);
+    let mut expected = Bytes::from_array(&f.env, &f.env.ledger().network_id().to_array());
+    expected.append(&f.treasury.address.clone().to_xdr(&f.env));
+    expected.extend_from_array(&0u64.to_be_bytes());
+    expected.push_back(1);
+    expected.extend_from_array(&[5; 32]);
+    assert_eq!(message, expected);
+    assert_eq!(message.len(), 113);
+}
+
+#[test]
+fn a_treasury_without_a_guardian_upgrades_as_before() {
+    let f = setup();
+    let code = other_code(&f.env);
+    f.treasury.mock_all_auths().upgrade(&code);
 }

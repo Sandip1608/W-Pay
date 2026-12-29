@@ -121,6 +121,7 @@ scripts/fund-usdc.ts  give the demo payer testnet USDC
 scripts/agent-402.ts  a paying client for the 402 endpoint
 scripts/agent-tab.ts  the same client using a prepaid tab
 scripts/agent-x402.ts  the official x402 client paying the same endpoint
-scripts/treasury.ts  deploy / upgrade / balance / withdraw for the treasury contract
-contracts/treasury  Soroban treasury that enforces payout and refund rules + tests (build: stellar contract build)
+scripts/treasury.ts  deploy / upgrade / guardian / balance / withdraw for the treasury contract
+src/guardian.ts      the guardian's signing side: ML-DSA-65 key, message and signature (CAP-87)
+contracts/treasury  Soroban treasury that enforces payout and refund rules + tests (build: stellar contract build, stellar-cli 30+)
 ```
