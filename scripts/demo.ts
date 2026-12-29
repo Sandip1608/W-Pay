@@ -33,6 +33,8 @@ interface Received {
   body: { type: string; invoice: { id: string; status: string } };
 }
 const received: Received[] = [];
+// Each merchant has its own webhook secret, handed out once at signup; the receiver verifies with that one.
+let webhookSecret = config.WEBHOOK_SECRET;
 const hook = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (c: Buffer) => chunks.push(c));
@@ -40,7 +42,7 @@ const hook = http.createServer((req, res) => {
     const raw = Buffer.concat(chunks);
     const header = req.headers["x-signature-256"];
     received.push({
-      signatureValid: verifySignature(config.WEBHOOK_SECRET, raw, typeof header === "string" ? header : undefined),
+      signatureValid: verifySignature(webhookSecret, raw, typeof header === "string" ? header : undefined),
       body: JSON.parse(raw.toString("utf8")) as Received["body"],
     });
     res.writeHead(200).end("ok");
@@ -86,8 +88,12 @@ try {
   if (server.poller.status().cursor === null) fail(`poller could not reach RPC: ${server.poller.status().lastError}`);
 
   const payout = (await call<{ demoPayer: string }>("GET", "/config")).demoPayer;
-  const merchant = await call<{ id: string; apiKey: string }>("POST", "/merchants", { name: "Demo Store", payoutAddress: payout });
+  const merchant = await call<{ id: string; apiKey: string; webhookSecret: string }>("POST", "/merchants", {
+    name: "Demo Store",
+    payoutAddress: payout,
+  });
   apiKey = merchant.apiKey;
+  webhookSecret = merchant.webhookSecret;
 
   step("1. create invoice");
   const invoice = await call<Invoice>("POST", "/invoices", {
