@@ -81,7 +81,10 @@ const page = (title: string, body: string, base: string): string => `<!doctype h
 export const createStore = (opts: StoreOptions): Router => {
   const base = opts.basePath.replace(/\/$/, "");
   const html = (res: Response, title: string, body: string, status = 200): void => {
-    res.status(status).type("html").send(page(title, body, base));
+    res
+      .status(status)
+      .type("html")
+      .send(page(title, body, base));
   };
   const orders = new Map<string, Order>();
   const byInvoice = new Map<string, string>();

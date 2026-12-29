@@ -117,7 +117,12 @@ const request = async <T>(doFetch: typeof globalThis.fetch, url: string, init: R
   const res = await doFetch(url, init);
   const body = (await res.json().catch(() => ({}))) as Json;
   if (!res.ok) {
-    throw new WPayError(res.status, String(body.code ?? "HTTP_ERROR"), String(body.message ?? `request failed with ${res.status}`), body.details);
+    throw new WPayError(
+      res.status,
+      String(body.code ?? "HTTP_ERROR"),
+      String(body.message ?? `request failed with ${res.status}`),
+      body.details,
+    );
   }
   return body as T;
 };
@@ -386,7 +391,11 @@ export const addressPays = (input: { wAddress: string; terms: PayoutShare[]; sal
  * True when `signature` (the `X-Signature-256` header) is the HMAC-SHA256 of the RAW request body
  * under your webhook secret. Verify the bytes you received, before parsing them as JSON.
  */
-export const verifyWebhook = (secret: string | undefined, rawBody: string | Uint8Array, signature: string | string[] | undefined): boolean => {
+export const verifyWebhook = (
+  secret: string | undefined,
+  rawBody: string | Uint8Array,
+  signature: string | string[] | undefined,
+): boolean => {
   if (!secret || typeof signature !== "string") return false;
   const expected = Buffer.from(`sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`);
   const given = Buffer.from(signature);
@@ -394,7 +403,11 @@ export const verifyWebhook = (secret: string | undefined, rawBody: string | Uint
 };
 
 /** Verifies and parses a webhook delivery in one step. Throws if the signature does not match. */
-export const parseWebhook = (secret: string | undefined, rawBody: string | Uint8Array, signature: string | string[] | undefined): WebhookEvent => {
+export const parseWebhook = (
+  secret: string | undefined,
+  rawBody: string | Uint8Array,
+  signature: string | string[] | undefined,
+): WebhookEvent => {
   if (!verifyWebhook(secret, rawBody, signature)) throw new WPayError(401, "BAD_SIGNATURE", "webhook signature does not match");
   return JSON.parse(typeof rawBody === "string" ? rawBody : Buffer.from(rawBody).toString("utf8")) as WebhookEvent;
 };

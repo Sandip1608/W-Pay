@@ -18,6 +18,8 @@
 - Fiat prices come from a live public price feed (CoinGecko's simple-price endpoint by default) at the moment
   the invoice is created. If the feed cannot be reached the invoice is refused with `503 RATE_UNAVAILABLE`;
   a stale price is never used. A fiat-priced invoice paid through the wallet path was run on testnet.
+  **The hosted demo is the exception:** the public feed refuses most calls from a shared host's address, so
+  `render.yaml` sets `PRICE_STATIC` to fixed prices (0.115 USD per XLM). Dollar amounts there are not live.
 
 **Testnet-demo-only**
 
@@ -35,7 +37,7 @@
 - `DEMO_PAYER_SECRET` is a throwaway friendbot key stored in plaintext `.env`. `pay-test` exists for judges.
 - The fiat price is one feed with no second source and no spread; the merchant carries the price movement
   between payment and payout. A production service would quote from its own liquidity or settle in USDC.
-- The wallet button has not been used with a real wallet extension ([Features](FEATURES.md#getting-paid-from-real-wallets)).
+- The wallet button has been used with one wallet extension, Freighter, on testnet ([Evidence](EVIDENCE.md)); other wallets that implement the same API are untested.
 - The rate limit is per server process and per client address, held in memory. Behind a proxy or with several
   instances it needs a shared store. A tab balance is held off-chain ([Features](FEATURES.md), section 4).
 - `/api/demo-webhook` is a convenience receiver so the dashboard shows a signed delivery out of the box.
