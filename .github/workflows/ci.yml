@@ -32,6 +32,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: npm run build:wallets
       - name: Tests, with a coverage report
         run: npm run test:coverage | tee coverage.txt
       - name: Coverage summary

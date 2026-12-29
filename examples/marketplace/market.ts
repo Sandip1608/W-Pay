@@ -165,6 +165,8 @@ export const createMarketplace = (opts: MarketOptions): Router => {
     delState: sql.prepare("DELETE FROM market_state WHERE key = ?"),
     sellers: sql.prepare<[], Seller>("SELECT * FROM market_sellers ORDER BY created_at"),
     seller: sql.prepare<[string], Seller>("SELECT * FROM market_sellers WHERE id = ?"),
+    firstByName: sql.prepare<[string], Seller>("SELECT * FROM market_sellers WHERE name = ? ORDER BY created_at LIMIT 1"),
+    setTokenHash: sql.prepare("UPDATE market_sellers SET token_hash = ? WHERE id = ?"),
     insertSeller: sql.prepare(
       "INSERT INTO market_sellers (id, name, payout_address, secret, token_hash, created_at) VALUES (@id, @name, @payout_address, @secret, @token_hash, @created_at)",
     ),
@@ -337,14 +339,34 @@ export const createMarketplace = (opts: MarketOptions): Router => {
 
   /* ───────────── sample shops ───────────── */
 
+  /** Sample shops anyone may look around in as the seller (testnet demo only): seller id -> token. */
+  const sampleLogins = (): Record<string, string> => JSON.parse(q.state.get("sample_logins")?.value ?? "{}") as Record<string, string>;
+  const sampleShops = (): Seller[] =>
+    Object.keys(sampleLogins())
+      .map((id) => q.seller.get(id))
+      .filter((s): s is Seller => s !== undefined);
+
   if (opts.seed && opts.testnet) {
     const seed = async (): Promise<void> => {
-      if (q.sellers.all().length > 0) return;
-      for (const shop of SAMPLE_SHOPS) {
-        const { seller } = await openShop(shop.name, null);
-        for (const l of shop.listings) q.insertListing.run({ id: randomUUID(), seller_id: seller.id, ...l, created_at: now() });
+      const logins = sampleLogins();
+      if (q.sellers.all().length === 0) {
+        for (const shop of SAMPLE_SHOPS) {
+          const { seller, token } = await openShop(shop.name, null);
+          logins[seller.id] = token;
+          for (const l of shop.listings) q.insertListing.run({ id: randomUUID(), seller_id: seller.id, ...l, created_at: now() });
+        }
+        log("market seeded", { shops: SAMPLE_SHOPS.length });
+      } else if (Object.keys(logins).length === 0) {
+        // Sample shops opened before they had a public login: give each a new one.
+        for (const shop of SAMPLE_SHOPS) {
+          const seller = q.firstByName.get(shop.name);
+          if (!seller?.secret) continue;
+          const token = randomBytes(24).toString("base64url");
+          q.setTokenHash.run(sha256(token), seller.id);
+          logins[seller.id] = token;
+        }
       }
-      log("market seeded", { shops: SAMPLE_SHOPS.length });
+      q.setState.run("sample_logins", JSON.stringify(logins));
     };
     const attempt = (n: number): void => {
       seed().catch((err: unknown) => {
@@ -407,6 +429,13 @@ export const createMarketplace = (opts: MarketOptions): Router => {
       `<h1>A marketplace that cannot run off with the sellers' money</h1>
       <p class="muted">Every order gets its own payment address on Stellar. The address itself says who is paid: the seller ${100 - feePct}%, Orbit Market ${feePct}%. The W-Pay treasury contract pays both in one transaction when the order is paid, and if Orbit Market ever disappeared, sellers could collect what they are owed with their own key.</p>
       <div class="points"><div><b>No memo, no mix-ups.</b> The address is unique to the order.</div><div><b>Split by the contract.</b> Seller and platform paid together, or neither.</div><div><b>Sellers can check.</b> Each order's terms are readable on chain.</div></div>
+      ${
+        sampleShops().length
+          ? `<p class="muted small">See the seller's side without opening a shop: look around as ${sampleShops()
+              .map((sh) => `<a href="${base}/seller/sample/${esc(sh.id)}">${esc(sh.name)}</a>`)
+              .join(" or ")}.</p>`
+          : ""
+      }
       <h2>Listings</h2><div class="grid">${cards}</div>
       <p class="muted small">Stellar testnet. Prices in dollars at a fixed demo rate. <a href="${base}/sell">Open your own shop</a> and sell something in a minute.</p>`,
     );
@@ -541,6 +570,15 @@ export const createMarketplace = (opts: MarketOptions): Router => {
     }
   });
 
+  // A sample shop, open to anyone who wants to see the seller's side (testnet demo only).
+  router.get("/seller/sample/:id", (req, res) => {
+    const token = sampleLogins()[req.params.id];
+    const seller = token ? q.seller.get(req.params.id) : undefined;
+    if (!seller || !token) return html(res, "Not found", "<h1>No such sample shop</h1>", 404);
+    signIn(res, seller, token);
+    res.redirect(303, `${base}/seller`);
+  });
+
   // A seller's private link: signs this browser in.
   router.get("/seller/login/:key", (req, res) => {
     const [id, token] = req.params.key.split(":");
@@ -608,6 +646,7 @@ export const createMarketplace = (opts: MarketOptions): Router => {
       res,
       "Seller dashboard",
       `<h1>${esc(seller.name)}</h1>
+      ${seller.id in sampleLogins() ? `<p class="muted small">A sample shop that anyone can look around in. <a href="${base}/sell">Open your own</a> to sell something.</p>` : ""}
       ${privateLink ? `<div class="note"><b>Your shop is open.</b><span class="small">Keep this private link: it signs you back in from any browser.</span><code>${esc(privateLink)}</code></div>` : ""}
       <div class="card"><div class="row" style="justify-content:space-between"><span class="muted">You are paid at</span>
         <a class="mono" target="_blank" rel="noopener" href="https://stellar.expert/explorer/testnet/account/${esc(seller.payout_address)}">${esc(short(seller.payout_address, 8, 8))} ↗</a></div>

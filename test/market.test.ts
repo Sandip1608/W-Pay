@@ -152,3 +152,19 @@ test("bad input is refused with a clear message", async () => {
   assert.equal((await form("/market/buy/nope", { asset: "XLM" })).status, 404);
   assert.equal((await get("/market/order/nope")).status, 404);
 });
+
+test("a sample shop can be looked around in by anyone, and only a sample shop", async () => {
+  const shop = await openShop("Sample Shop");
+  const id = decodeURIComponent(shop.cookie.split("=")[1] ?? "").split(":")[0] ?? "";
+  const token = decodeURIComponent(shop.cookie.split("=")[1] ?? "").split(":")[1] ?? "";
+  // Not a sample shop yet: no public way in.
+  assert.equal((await fetch(`${base}/market/seller/sample/${id}`, { redirect: "manual" })).status, 404);
+  server.db.sql
+    .prepare("INSERT INTO market_state (key, value) VALUES ('sample_logins', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    .run(JSON.stringify({ [id]: token }));
+  assert.ok((await (await get("/market/")).text()).includes(`/market/seller/sample/${id}`), "linked from the market");
+  const entered = await fetch(`${base}/market/seller/sample/${id}`, { redirect: "manual" });
+  assert.equal(entered.status, 303);
+  const page = await (await get("/market/seller", cookieOf(entered))).text();
+  assert.ok(page.includes("Sample Shop") && page.includes("A sample shop that anyone can look around in"));
+});

@@ -37,7 +37,8 @@
 - `DEMO_PAYER_SECRET` is a throwaway friendbot key stored in plaintext `.env`. `pay-test` exists for judges.
 - The fiat price is one feed with no second source and no spread; the merchant carries the price movement
   between payment and payout. A production service would quote from its own liquidity or settle in USDC.
-- The wallet button has been used with one wallet extension, Freighter, on testnet ([Evidence](EVIDENCE.md)); other wallets that implement the same API are untested.
+- The wallet button offers six wallets through Stellar Wallets Kit. Freighter (Varial) has paid through it
+  on testnet ([Evidence](EVIDENCE.md)); the other five are offered but not yet tested here ([Wallets](WALLETS.md)).
 - The rate limit is per server process and per client address, held in memory. Behind a proxy or with several
   instances it needs a shared store. A tab balance is held off-chain ([Features](FEATURES.md), section 4).
 - `/api/demo-webhook` is a convenience receiver so the dashboard shows a signed delivery out of the box.

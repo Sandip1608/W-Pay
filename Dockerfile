@@ -7,6 +7,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
+# The checkout's wallet picker (Stellar Wallets Kit), bundled into one file served from W-Pay itself.
+# Built from the dev dependencies, which the runtime image does not carry.
+FROM node:22-slim AS wallets
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY scripts/build-wallets.ts ./scripts/
+RUN node_modules/.bin/tsx scripts/build-wallets.ts
+
 FROM node:22-slim
 
 ENV NODE_ENV=production
@@ -19,6 +28,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY sdk ./sdk
 COPY public ./public
+COPY --from=wallets /app/public/vendor/wallets-kit.js ./public/vendor/wallets-kit.js
 COPY scripts ./scripts
 COPY examples ./examples
 

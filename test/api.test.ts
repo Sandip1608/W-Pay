@@ -370,6 +370,14 @@ test("wallet payment endpoints validate the payer and refuse foreign transaction
   const script = await call("GET", "/vendor/varial-sdk.js");
   assert.equal(script.status, 200);
   assert.ok(script.text.includes("freighterApi"));
+  // The wallet picker, built by `npm run build:wallets` (run before the tests), served from this origin.
+  const kit = await call("GET", "/vendor/wallets-kit.js");
+  assert.equal(kit.status, 200);
+  assert.ok(kit.text.includes("WPayWallets"));
+  // Its wallet icons are the only outside images the checkout may load; scripts stay same-origin.
+  const csp = (await fetch(`${base}/pay/anything`)).headers.get("content-security-policy") ?? "";
+  assert.ok(csp.includes("img-src 'self' data: https://stellar.creit.tech"));
+  assert.ok(csp.includes("script-src 'self' 'unsafe-inline'"));
 });
 
 test("subscriptions: a permanent address with a price per period, kept apart from deposit addresses", async () => {

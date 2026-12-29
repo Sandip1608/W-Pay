@@ -5,3 +5,4 @@ data
 *.db-*
 target
 test_snapshots
+public/vendor/

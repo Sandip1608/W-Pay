@@ -5,7 +5,7 @@
   "description": "Invoice + deposit reconciliation on Stellar CAP-84 muxed contract addresses (W...)",
   "type": "module",
   "scripts": {
-    "demo": "tsx scripts/setup.ts && tsx src/server.ts",
+    "demo": "tsx scripts/setup.ts && tsx scripts/build-wallets.ts && tsx src/server.ts",
     "start": "tsx src/server.ts",
     "setup": "tsx scripts/setup.ts",
     "demo:e2e": "tsx scripts/setup.ts && tsx scripts/demo.ts",
@@ -23,6 +23,8 @@
     "watchtower": "tsx scripts/watchtower.ts",
     "verify:evidence": "tsx scripts/verify-evidence.ts",
     "verify:wasm": "tsx scripts/verify-wasm.ts",
+    "build:wallets": "tsx scripts/build-wallets.ts",
+    "pretest": "tsx scripts/build-wallets.ts",
     "test": "tsx --test test/*.test.ts",
     "test:coverage": "tsx --test --experimental-test-coverage test/*.test.ts",
     "typecheck": "tsc --noEmit",
@@ -50,11 +52,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@creit.tech/stellar-wallets-kit": "^2.8.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "@x402/fetch": "^2.35.0",
+    "esbuild": "^0.28.2",
     "typescript": "^7.1.2"
   }
 }
