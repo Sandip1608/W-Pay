@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%233b2fd1%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-family=%27Arial%27 font-weight=%27700%27 font-size=%2720%27 fill=%27white%27 text-anchor=%27middle%27%3EW%3C/text%3E%3C/svg%3E">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>W-Pay — CAP-84 invoice reconciliation</title>
 <style>
@@ -453,6 +454,18 @@ const refresh = async () => {
     if (apiKey && !merchant) { try { merchant = await api("/api/merchants/me"); } catch { /* key no longer valid: fall through to signup */ } }
     $("signup").hidden = Boolean(merchant);
     $("merchantBar").hidden = !merchant;
+    // Fill the invoice form from the config before it is shown: an empty Asset list makes the browser
+    // refuse the submit without a word.
+    if (merchant && (firstLoad || !$("form").asset.options.length)) {
+      const f = $("form");
+      f.asset.replaceChildren(...c.assets.map((a) => el("option", { value: a.code, textContent: `${a.code} — ${a.contractId.slice(0, 6)}…${a.contractId.slice(-6)}` })));
+      f.webhookUrl.value = `${location.origin}/api/demo-webhook`;
+      if (!f.orderRef.value) f.orderRef.value = `ORDER-${Math.floor(1000 + Math.random() * 9000)}`;
+      if (!c.demoPayer) {
+        $("banner").hidden = false;
+        $("banner").textContent = "DEMO_PAYER_SECRET is not set, so the Pay buttons are disabled. Run `npm run setup`, or pay the W… address from any CAP-84 capable wallet.";
+      }
+    }
     $("app").hidden = !merchant;
     if (!merchant) {
       const pf = $("signupForm").payoutAddress;
@@ -465,17 +478,6 @@ const refresh = async () => {
     $("more").hidden = false;
     renderLinks(links.paymentLinks);
     renderDeps(deps.depositAddresses);
-    if (firstLoad || !$("form").asset.options.length) {
-      const f = $("form");
-      f.asset.replaceChildren(...c.assets.map((a) => el("option", { value: a.code, textContent: `${a.code} — ${a.contractId.slice(0, 6)}…${a.contractId.slice(-6)}` })));
-      f.webhookUrl.value = `${location.origin}/api/demo-webhook`;
-      f.orderRef.value = `ORDER-${Math.floor(1000 + Math.random() * 9000)}`;
-      $("treasury").textContent = c.treasuryContractId;
-      if (!c.demoPayer) {
-        $("banner").hidden = false;
-        $("banner").textContent = "DEMO_PAYER_SECRET is not set, so the Pay buttons are disabled. Run `npm run setup`, or pay the W… address from any CAP-84 capable wallet.";
-      }
-    }
     renderInvoices(inv.invoices);
     renderDeliveries(del.deliveries);
   } catch (err) {
