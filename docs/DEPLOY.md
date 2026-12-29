@@ -47,10 +47,29 @@ it after a crash or a redeploy: set the repository variable `DEMO_URL` (Settings
 Actions → Variables) to the site's address. GitHub runs schedules late when it is busy, so the workflow
 alone is not enough, and a private repository pays for its minutes.
 
-The free plan has no persistent disk. After a restart the invoice list is empty and
-the poller starts again from the latest ledger; payments already made stay on chain and in the treasury
-contract's own records. For a demo that keeps its history, attach a disk at `/app/data` (paid plan) or
-use a host with volumes.
+The free plan has no persistent disk: without help, every restart or deploy starts from an empty database,
+and merchants' API keys stop working. Set `DATABASE_URL` to a Postgres database and the server keeps a copy
+of its database there (`src/snapshot.ts`):
+
+- at boot, before it opens the database, it restores the latest copy;
+- while running, it saves a compressed copy a few seconds after anything changes, and once more when it is
+  stopped (Render sends SIGTERM on every deploy). The poller's position alone is saved every ten minutes:
+  an older position only makes it read events again, and each is recorded once.
+- each boot takes the next generation number, and a save from an older generation is refused, so a server
+  being replaced during a deploy cannot overwrite its successor's data.
+
+The service still runs on its local SQLite file with the same transactions; Postgres holds only the copy.
+At most the last few seconds of writes before a crash can be lost, and payments stay on chain either way.
+If `DATABASE_URL` is set and the database cannot be reached at boot, the server refuses to start rather
+than start empty and overwrite the copy. `/healthz` shows the last save under `snapshot`.
+
+**With Supabase (free plan):** create a project, open **Connect → Connection string → Session pooler**, copy
+the URI, put the database password into it, and set it as `DATABASE_URL` on Render. Use the session pooler:
+the direct connection is IPv6-only. Nothing needs creating by hand: the server makes the `wpay.snapshot`
+table in its own `wpay` schema, which Supabase's REST API does not serve (the copy holds webhook secrets).
+Supabase pauses a free project after a week without activity; the copy stays and returns when it is resumed.
+
+Without `DATABASE_URL`, attach a disk at `/app/data` (paid plan) or use a host with volumes.
 
 ## After it is up
 

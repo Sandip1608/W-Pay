@@ -12,6 +12,10 @@ services:
         sync: false # TESTNET-ONLY S... key; enables the "test wallet" button and payouts
       - key: WEBHOOK_SECRET
         generateValue: true
+      # The free plan has no disk: keep the database in Postgres across restarts (Supabase: Connect ->
+      # Session pooler URI; the direct connection is IPv6-only and Render cannot reach it).
+      - key: DATABASE_URL
+        sync: false
       - key: TRUST_PROXY
         value: "1"
       - key: UNKNOWN_HOLD_MINUTES

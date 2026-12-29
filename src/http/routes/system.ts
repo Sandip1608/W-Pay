@@ -1,17 +1,23 @@
 import express, { type Request, type Response, type Router } from "express";
 import { log } from "../../config";
+import type { Snapshotter } from "../../snapshot";
 import { verifySignature } from "../../webhook";
 import type { AppContext } from "../context";
 
 /** Service metadata and the demo webhook receiver. */
-export const systemRoutes = (app: Router, ctx: AppContext): void => {
+export const systemRoutes = (app: Router, ctx: AppContext, snapshot?: Snapshotter): void => {
   const EXPLORER_TX = ctx.explorerTx;
   const { config, poller, settler, refunder, webhooks, assets, payerPublicKey } = ctx;
 
   // Liveness for hosting platforms and uptime checks. No secrets, no database or network work.
   app.get("/healthz", (_req, res) => {
     res.setHeader("cache-control", "no-store");
-    res.json({ ok: true, uptimeSeconds: Math.round(process.uptime()), poller: poller.status() });
+    res.json({
+      ok: true,
+      uptimeSeconds: Math.round(process.uptime()),
+      poller: poller.status(),
+      ...(snapshot ? { snapshot: snapshot.status } : {}),
+    });
   });
 
   // Demo-only receiver so the dashboard can show a signed delivery without an external endpoint.

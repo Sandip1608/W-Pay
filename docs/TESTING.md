@@ -5,6 +5,9 @@
 ```bash
 npm run check       # typecheck + lint/format + unit tests — what CI runs
 npm test            # unit tests only, no network needed (~2 s)
+# the Postgres copy of the database (src/snapshot.ts) is tested only when a throwaway Postgres is given:
+#   docker run -d --rm -p 55432:5432 -e POSTGRES_PASSWORD=pw postgres:16
+#   TEST_DATABASE_URL=postgres://postgres:pw@127.0.0.1:55432/postgres npm test
 (cd contracts/treasury && cargo test)   # treasury contract tests
 npm run demo:e2e    # real testnet round trip
 ```

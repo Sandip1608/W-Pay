@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "express";
+import type pg from "pg";
 import { createStore, signUpStore } from "../examples/store/store";
 import { type Config, loadConfig, log } from "./config";
 import { createContext } from "./http/context";
@@ -15,10 +16,15 @@ import { paywallRoutes } from "./http/routes/paywall";
 import { subscriptionsRoutes } from "./http/routes/subscriptions";
 import { systemRoutes } from "./http/routes/system";
 import { securityHeaders } from "./http/security";
+import { connectSnapshotDb, createSnapshotter, restoreSnapshot } from "./snapshot";
 
-export const createApp = (config: Config) => {
+/** `snapshot`: the Postgres copy restored before this call (see src/snapshot.ts), kept up to date from here. */
+export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; generation: number } } = {}) => {
   const ctx = createContext(config);
   const { db, poller, webhooks, settler, refunder } = ctx;
+  const snapshotter = opts.snapshot
+    ? createSnapshotter(db.sql, opts.snapshot.pool, opts.snapshot.generation, config.SNAPSHOT_INTERVAL_MS)
+    : undefined;
 
   const app = express();
   app.disable("x-powered-by");
@@ -48,7 +54,7 @@ export const createApp = (config: Config) => {
   }
 
   // Order matters: the demo webhook reads the raw body, so `system` installs the JSON parser itself.
-  systemRoutes(app, ctx);
+  systemRoutes(app, ctx, snapshotter);
   merchantsRoutes(app, ctx);
   invoicesRoutes(app, ctx);
   checkoutRoutes(app, ctx);
@@ -143,6 +149,7 @@ export const createApp = (config: Config) => {
           ctx.lab.start();
           ctx.book.startReporter(config.TAB_REPORT_SECONDS * 1000);
           poller.start();
+          snapshotter?.start();
           resolve(typeof addr === "object" && addr ? addr.port : config.PORT);
         });
         s.once("error", reject);
@@ -158,6 +165,7 @@ export const createApp = (config: Config) => {
       await ctx.book.stopReporter();
       await new Promise<void>((resolve) => (http ? http.close(() => resolve()) : resolve()));
       http?.closeAllConnections();
+      await snapshotter?.stop();
       db.close();
     },
   };
@@ -167,7 +175,13 @@ const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileUR
 if (isMain) {
   try {
     const config = loadConfig();
-    const server = createApp(config);
+    let snapshot: { pool: pg.Pool; generation: number } | undefined;
+    if (config.DATABASE_URL) {
+      const pool = connectSnapshotDb(config.DATABASE_URL);
+      const { generation } = await restoreSnapshot(pool, config.DB_PATH);
+      snapshot = { pool, generation };
+    }
+    const server = createApp(config, { snapshot });
     const port = await server.start();
     log("info", "w-pay up", {
       dashboard: `http://${config.HOST === "0.0.0.0" ? "localhost" : config.HOST}:${port}`,

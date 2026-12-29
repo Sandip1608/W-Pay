@@ -117,6 +117,14 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   HOST: z.string().default("127.0.0.1"),
   DB_PATH: z.string().default("data/w-pay.db"),
+  // A Postgres database (Supabase works) that keeps a copy of DB_PATH for hosts without a disk: the
+  // server restores it at boot and saves it a few seconds after anything changes. See src/snapshot.ts.
+  DATABASE_URL: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || /^postgres(ql)?:\/\//.test(v), "must be a postgres:// connection string"),
+  SNAPSHOT_INTERVAL_MS: z.coerce.number().int().min(500).default(3000),
   POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(5000),
 });
 
