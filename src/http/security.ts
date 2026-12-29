@@ -7,8 +7,8 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  // The wallet picker's wallet icons come from its maker's server: images only.
-  "img-src 'self' data: https://stellar.creit.tech",
+  // The wallet picker's wallet icons: most from its maker's server, two from the wallets' own. Images only.
+  "img-src 'self' data: https://stellar.creit.tech https://uni.onekey-asset.com https://scopuly.com",
   "connect-src 'self' https:",
   "object-src 'none'",
   "base-uri 'self'",

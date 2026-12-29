@@ -38,9 +38,10 @@ treasury address, and starts the API, the dashboard and the hosted checkout page
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare. |
 | **Try the marketplace** | Open `/market` (on with `DEMO_STORE=true`): Orbit Market, built only on the SDK and webhooks. Open a shop (a testnet account is made for you), list something, buy it, and watch the contract pay the seller 95% and the platform 5% in one transaction. The seller's dashboard reads each order's terms from the contract and shows how to collect without the platform. |
+| **Pay from your own wallet** | On any checkout, **Pay with your wallet** opens a chooser of fourteen wallets (Varial/Freighter, xBull, Albedo, LOBSTR, MetaMask and more): W-Pay builds the transfer, the wallet signs it. Paid from the Freighter extension on testnet ([evidence](docs/EVIDENCE.md)). `/wallets` records which wallets can pay a `W...` address; [docs/WALLETS.md](docs/WALLETS.md) says what is known for each. |
 | **Try the operator-gone lab** | Open `/lab` on a demo started with `DEMO_LAB=true`: a real treasury whose operator key was thrown away. Collect as the merchant, take back the overpayment as the payer, then run nine theft attempts and read the network's answer to each. |
 | **Check every claim, with no key** | `npm run verify:evidence` looks up every transaction and contract this repository cites on Stellar's public Horizon and RPC. `npm run verify:wasm` checks that the treasury on testnet runs the contract in this repository, byte for byte. |
-| **Tests** | `npm run check`: typecheck, lint and 124 service tests, no network needed (the Postgres one runs in CI). `(cd contracts/treasury && cargo test)`: 47 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
+| **Tests** | `npm run check`: typecheck, lint and 132 service tests, no network needed (the Postgres one runs in CI, which reports coverage, 87% of lines, on every run). `(cd contracts/treasury && cargo test)`: 47 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
 | **On chain** | Treasury [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [docs/EVIDENCE.md](docs/EVIDENCE.md) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the submission period; the first commit is dated 25 December 2026. |
 | **What is not real** | [docs/LIMITS.md](docs/LIMITS.md) says which parts are testnet conveniences and what is not built. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) says what is still trusted. |
@@ -154,8 +155,11 @@ undone by the admin, so it is a decision for whoever will keep the key
 ## Who it is for
 
 **First: marketplaces and platforms** that take payments for their sellers and keep a fee, and want to tell
-those sellers that the platform cannot touch their money. `examples/store` is a small shop built only on the
-public SDK, the pay button and signed webhooks.
+those sellers that the platform cannot touch their money. `examples/marketplace` is that case, built only
+on the public SDK, the pay button and signed webhooks: **Orbit Market** ([live](https://w-pay.onrender.com/market)),
+where sellers open shops with their own Stellar address, every order's address binds the seller's 95% and the
+platform's 5%, the contract pays both in one transaction, and a seller's dashboard reads its orders' terms
+from the contract. `examples/store` is a one-merchant shop with a membership sold as a subscription.
 
 The same mechanism also serves the following, and each was built and run on testnet
 ([docs/FEATURES.md](docs/FEATURES.md)):
@@ -219,6 +223,8 @@ not been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind ea
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
 | Treasury wasm hash | `44610a9809a45ed33a1d5af93f29ad9ce6a2c29cb7301a8498fd4202cf664c71` |
 | One sale paid out to three parties (merchant 87.5 %, platform 2.5 %, seller 10 %) | [`083b20f5…e370e981`](https://stellar.expert/explorer/testnet/tx/083b20f5f0781e32ae385180c468ce9c760d2e1310cc7268e874c76ee370e981) |
+| Orbit Market: an order paid to its own address, then one payout to the seller (95%) and the platform (5%) | [`7f85528d…439f8701`](https://stellar.expert/explorer/testnet/tx/7f85528d06eb9a731f799cca91a280dddd7d3c11b0fcee9a3890f441439f8701) / [`1945b967…cc680101`](https://stellar.expert/explorer/testnet/tx/1945b96784d89079a67985eacd83b41b84369353b46779ab0471bcbbcc680101) |
+| An invoice paid from the Freighter extension through the checkout's wallet button | [`b7ebcfec…b918e607`](https://stellar.expert/explorer/testnet/tx/b7ebcfecde04c082996704fa22ea17a83facb04d061b4e1f00d56e75b918e607) |
 | Overpayment: the excess refunded to the payer | [`64b57ba9…489163cf`](https://stellar.expert/explorer/testnet/tx/64b57ba9712fa677c908ed30c83c97301e95de1fa487c26f05895e76489163cf) |
 
 [docs/EVIDENCE.md](docs/EVIDENCE.md) has a transaction for every feature and the steps to repeat them.
@@ -234,6 +240,7 @@ not been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind ea
 | [docs/LIMITS.md](docs/LIMITS.md) | What is real, what is demo-only, what is not built |
 | [docs/EVIDENCE.md](docs/EVIDENCE.md) | Testnet transactions for every feature |
 | [docs/COSTS.md](docs/COSTS.md) | Measured fees and the comparison with accounts and memos |
+| [docs/WALLETS.md](docs/WALLETS.md) | Which wallets can pay a `W...` address, with sources, and how to test one |
 | [docs/TESTING.md](docs/TESTING.md) | What the two test suites cover |
 | [docs/DEPLOY.md](docs/DEPLOY.md), [docs/MAINNET.md](docs/MAINNET.md) | Hosting, and the mainnet checklist |
 

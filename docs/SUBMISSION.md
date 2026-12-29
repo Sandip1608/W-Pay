@@ -48,6 +48,10 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
 - The one key that could still rewrite the rules, the admin's upgrade key, can be put behind a post-quantum
   guardian: an ML-DSA-65 signature on the exact code hash, verified by the network (CAP-87, also new in
   Protocol 30). Run on testnet on a trial treasury.
+- Customers pay from the wallet they already have: the checkout's **Pay with your wallet** offers fourteen
+  (Varial/Freighter, xBull, Albedo, LOBSTR, MetaMask and more) through Stellar Wallets Kit. W-Pay builds the
+  transfer and the wallet only signs it, so a wallet whose Send screen does not yet accept `W...` addresses
+  can still pay. Paid from the Freighter extension on testnet; which wallets work is tracked openly.
 - A one-file TypeScript SDK, an embeddable pay button and CSV export for the merchant's side.
 
 **Who it is for.** First, marketplaces and platforms that take payments for their sellers and keep a fee.
@@ -69,7 +73,7 @@ testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with m
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. [EVIDENCE.md](EVIDENCE.md) lists a testnet transaction for every
-feature above. 124 service tests (85% line coverage, reported on every run) and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
+feature above. 132 service tests (87% line coverage, reported on every run) and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 

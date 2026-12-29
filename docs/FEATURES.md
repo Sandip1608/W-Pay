@@ -34,7 +34,7 @@ address would turn those customers away, so there are two ways to pay every invo
 | Way to pay | Works with | How |
 | --- | --- | --- |
 | Send to the `W...` address (QR / copy) | Wallets whose Send screen accepts muxed contract addresses | The customer scans or pastes; nothing else to type |
-| **Pay with your wallet** button | Varial (Freighter), xBull, Albedo, the LOBSTR extension, Hana and Rabet, chosen in a Stellar Wallets Kit picker | The server prepares the token transfer to the invoice address, the wallet shows and signs it, the server relays it |
+| **Pay with your wallet** button | Fourteen browser wallets (Varial/Freighter, xBull, Albedo, LOBSTR extension, Hana, Rabet, MetaMask, Bitget, OneKey, Klever, D'CENT, Scopuly, Fordefi, Cactus Link), chosen in a Stellar Wallets Kit picker | The server prepares the token transfer to the invoice address, the wallet shows and signs it, the server relays it |
 
 The second path never gives the server the customer's key, and the relay only accepts one thing: a single
 token `transfer` of this invoice's asset to this invoice's address. Anything else is refused before it

@@ -13,9 +13,9 @@ A customer can pay an invoice in two ways, and a wallet can support one without 
   The wallet has to accept the format.
 - **(b) "Pay with your wallet" button:** the checkout builds the token transfer to the `W...` address
   itself, and the wallet only shows and signs it. The customer picks the wallet in
-  [Stellar Wallets Kit](https://github.com/Creit-Tech/Stellar-Wallets-Kit)'s chooser: Varial (Freighter),
-  xBull, Albedo, the LOBSTR extension, Hana or Rabet. The wallet does not need to parse a `W...` address in
-  a Send field; it needs to sign a Soroban contract call.
+  [Stellar Wallets Kit](https://github.com/Creit-Tech/Stellar-Wallets-Kit)'s chooser, which offers
+  fourteen. The wallet does not need to parse a `W...` address in a Send field; it needs to sign a Soroban
+  contract call.
 
 ## What is known
 
@@ -27,7 +27,9 @@ Status as of 29 December 2026. "Tested here" means a payment on testnet whose tr
 | Varial (Freighter) mobile | Yes, per its release notes | Not applicable (no browser API) | [Release 1.29.30](https://github.com/stellar/freighter-mobile/releases): "Send to muxed contract (W) addresses" |
 | xBull | No evidence | Offered by the button, not yet tested here | [Releases](https://github.com/Creit-Tech/xBull-Wallet/releases): latest notes mention Protocol 23, nothing on Protocol 30 |
 | Albedo, LOBSTR (extension), Hana, Rabet | Unknown | Offered by the button, not yet tested here | No public statement found |
-| LOBSTR mobile, Solar, Beans | Unknown | Not offered (LOBSTR mobile needs WalletConnect, not bundled) | No public statement found |
+| MetaMask (Stellar snap), Bitget Wallet, OneKey, Klever, D'CENT, Scopuly | Unknown | Offered by the button, not yet tested here | No public statement found |
+| Fordefi, Cactus Link (institutional custody) | Not applicable | Offered by the button, not yet tested here | For a platform or merchant paying from a custody account |
+| LOBSTR mobile, Solar, Beans, Ledger, Trezor | Unknown | Not offered (LOBSTR mobile needs WalletConnect; hardware wallets need their transports) | No public statement found |
 | Exchanges (Coinbase, Kraken, Binance) | Unknown; Kraken's Stellar withdrawals are reported to take `G...` and `M...` only | Not applicable | No public statement found |
 
 "Unknown" means nobody has said, not that it fails. The way to settle it is to try:
@@ -42,9 +44,10 @@ records that too. The live results are on the same page and at `GET /api/public/
 ## How W-Pay covers wallets that cannot send to `W...` yet
 
 - **The button (b)** works whatever a wallet's Send screen accepts, because W-Pay builds the transfer and
-  the wallet only signs it. The chooser is Stellar Wallets Kit 2.8, bundled with six wallets by
-  `npm run build:wallets` and served from W-Pay's own address. WalletConnect (LOBSTR mobile), Ledger and
-  Trezor are left out: they would add megabytes to the checkout. Whatever wallet signs, the server relays
+  the wallet only signs it. The chooser is Stellar Wallets Kit 2.8, bundled with fourteen wallets (241 KB)
+  by `npm run build:wallets` and served from W-Pay's own address. WalletConnect (LOBSTR mobile; 2 MB and a
+  Reown project id), HOT (300 KB), Ledger and Trezor are left out. Adding one is a line in
+  `scripts/build-wallets.ts`. Whatever wallet signs, the server relays
   only one transfer of the invoice's asset to the invoice's address.
 - **Customer deposit addresses** are the same `W...` format, so an exchange that cannot withdraw to one
   cannot use them yet. For that case the honest answer today is: not supported, and this page will say when

@@ -376,7 +376,7 @@ test("wallet payment endpoints validate the payer and refuse foreign transaction
   assert.ok(kit.text.includes("WPayWallets"));
   // Its wallet icons are the only outside images the checkout may load; scripts stay same-origin.
   const csp = (await fetch(`${base}/pay/anything`)).headers.get("content-security-policy") ?? "";
-  assert.ok(csp.includes("img-src 'self' data: https://stellar.creit.tech"));
+  assert.ok(csp.includes("img-src 'self' data: https://stellar.creit.tech https://uni.onekey-asset.com https://scopuly.com"));
   assert.ok(csp.includes("script-src 'self' 'unsafe-inline'"));
 });
 
