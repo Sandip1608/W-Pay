@@ -16,7 +16,9 @@ Protocol 30). Built for *Stellar Hacks: Full Orbit*. Runs on testnet.
 **Try it: [w-pay.onrender.com](https://w-pay.onrender.com)** (testnet). [Dashboard](https://w-pay.onrender.com) ·
 [demo store](https://w-pay.onrender.com/store) · [the "operator is gone" lab](https://w-pay.onrender.com/lab).
 It runs on a free host that sleeps when idle: the first page can take a minute to load, and the lab's first
-treasury opens five minutes after the server wakes.
+treasury opens five minutes after the server wakes. The host has no disk, so the server keeps a copy of its
+database in Postgres and restores it at boot: merchants, API keys and invoices survive restarts and deploys
+([how](docs/DEPLOY.md)).
 
 ```bash
 npm install && npm run demo      # → http://127.0.0.1:3000
