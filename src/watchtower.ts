@@ -60,6 +60,21 @@ export const toDeposit = (event: rpc.Api.EventResponse, treasuryContractId: stri
   return { eventId: event.id, seenAt: Date.parse(event.ledgerClosedAt), muxedId: muxed, token, from, amount, txHash: event.txHash };
 };
 
+/** Readable text for any thrown value. The RPC client throws plain objects ({ code, message }), not Errors. */
+export const describeError = (err: unknown): string => {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "object" && err !== null) {
+    const { code, message } = err as { code?: unknown; message?: unknown };
+    if (typeof message === "string") return code === undefined ? message : `${message} (code ${String(code)})`;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return Object.prototype.toString.call(err);
+    }
+  }
+  return String(err);
+};
+
 export const createWatchtower = (options: WatchtowerOptions) => {
   const { treasuryContractId, watchtowerSecret, tokens } = options;
   const net = { rpcUrl: options.rpcUrl, networkPassphrase: options.networkPassphrase, treasuryContractId };
@@ -141,7 +156,7 @@ export const createWatchtower = (options: WatchtowerOptions) => {
         running = running.then(() =>
           pass().then(
             () => undefined,
-            (err: unknown) => say(`pass failed (will retry): ${err instanceof Error ? err.message : String(err)}`),
+            (err: unknown) => say(`pass failed (will retry): ${describeError(err)}`),
           ),
         );
       };

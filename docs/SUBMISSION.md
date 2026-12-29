@@ -73,7 +73,7 @@ testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with m
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. [EVIDENCE.md](EVIDENCE.md) lists a testnet transaction for every
-feature above. 132 service tests (87% line coverage, reported on every run) and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
+feature above. 133 service tests (87% line coverage, reported on every run) and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 

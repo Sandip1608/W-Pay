@@ -54,3 +54,14 @@ test("an event from a contract that is not a watched token proves nothing and is
   assert.equal(toDeposit(transfer({ value: amount(0n) }), TREASURY, [TOKEN]), undefined);
   assert.equal(toDeposit(transfer({ value: nativeToScVal("x", { type: "string" }) }), TREASURY, [TOKEN]), undefined);
 });
+
+test("errors the RPC client throws as plain objects are reported readably", async () => {
+  const { describeError } = await import("../src/watchtower");
+  assert.equal(describeError(new Error("boom")), "boom");
+  assert.equal(
+    describeError({ code: -32600, message: "startLedger must be within the retention window" }),
+    "startLedger must be within the retention window (code -32600)",
+  );
+  assert.equal(describeError({ status: 429 }), '{"status":429}');
+  assert.equal(describeError("plain"), "plain");
+});

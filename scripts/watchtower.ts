@@ -16,7 +16,7 @@
 import "dotenv/config";
 import { Networks } from "@stellar/stellar-sdk";
 import { nativeAssetContract, usdcAssetContract } from "../src/network";
-import { createWatchtower } from "../src/watchtower";
+import { createWatchtower, describeError } from "../src/watchtower";
 
 const watchtowerSecret = process.env.WATCHTOWER_SECRET;
 const treasuryContractId = process.env.TREASURY_CONTRACT_ID;
@@ -55,7 +55,7 @@ if (process.env.WATCHTOWER_ONCE === "1") {
   try {
     await watchtower.pass();
   } catch (err) {
-    say(`pass failed: ${err instanceof Error ? err.message : String(err)}`);
+    say(`pass failed: ${describeError(err)}`);
     process.exitCode = 1;
   }
 } else {
