@@ -643,12 +643,28 @@ export const inspectTransferXdr = (txXdr: string, networkPassphrase: string): In
   return { from, assetContractId: Address.fromScAddress(call.contractAddress).toString(), toWAddress: to, stroops: amount };
 };
 
+const SUBMIT_RETRIES = 5;
+const SUBMIT_RETRY_MS = 2_000;
+
 /** Submits a transaction that was already signed elsewhere and waits for it to be included. */
-export const submitSignedXdr = async (net: NetworkParams, signedXdr: string): Promise<{ txHash: string; ledger: number }> => {
+export const submitSignedXdr = async (
+  net: NetworkParams,
+  signedXdr: string,
+  retry = { times: SUBMIT_RETRIES, delayMs: SUBMIT_RETRY_MS },
+): Promise<{ txHash: string; ledger: number }> => {
   const server = new rpc.Server(net.rpcUrl, { timeout: 20_000, allowHttp: net.rpcUrl.startsWith("http://") });
   const tx = TransactionBuilder.fromXDR(signedXdr, net.networkPassphrase);
   if (tx.signatures.length === 0) throw new StellarError("NOT_SIGNED", "the transaction has no signature");
-  const sent = await server.sendTransaction(tx);
+  // TRY_AGAIN_LATER means the node's queue would not take it right now (often: this account already has
+  // a transaction waiting). Stellar's advice is to resend the same signed transaction, which can never
+  // pay twice: it has one hash and one sequence number. If it was in fact included, that is a success.
+  let sent = await server.sendTransaction(tx);
+  for (let attempt = 1; sent.status === "TRY_AGAIN_LATER" && attempt <= retry.times; attempt++) {
+    const seen = await server.getTransaction(sent.hash).catch(() => undefined);
+    if (seen?.status === rpc.Api.GetTransactionStatus.SUCCESS) return { txHash: sent.hash, ledger: seen.ledger };
+    await new Promise((r) => setTimeout(r, retry.delayMs));
+    sent = await server.sendTransaction(tx);
+  }
   if (sent.status === "ERROR" || sent.status === "TRY_AGAIN_LATER") {
     throw new StellarError("SUBMIT_FAILED", `RPC rejected the transaction (${sent.status})`, { hash: sent.hash });
   }

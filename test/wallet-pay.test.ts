@@ -68,3 +68,45 @@ test("fiatToStroops converts at the given price and rounds up to the next stroop
   assert.throws(() => fiatToStroops("1", "0"));
   assert.throws(() => fiatToStroops("abc", "1"));
 });
+
+test("the relay resends a transaction the node asked to try again later, the same one each time", async () => {
+  const http = await import("node:http");
+  const { submitSignedXdr } = await import("../src/stellar");
+  const signed = TransactionBuilder.fromXDR(build([transfer(wAddress)]), TESTNET);
+  signed.sign(payer);
+  const sent: string[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const { id, method, params } = JSON.parse(body);
+      let result: unknown;
+      if (method === "sendTransaction") {
+        sent.push(params.transaction);
+        // Twice "not now", then a definite answer.
+        result = {
+          status: sent.length < 3 ? "TRY_AGAIN_LATER" : "ERROR",
+          hash: Buffer.from(signed.hash()).toString("hex"),
+          latestLedger: 1,
+          latestLedgerCloseTime: "0",
+        };
+      } else if (method === "getTransaction") {
+        result = { status: "NOT_FOUND", latestLedger: 1, latestLedgerCloseTime: "0", oldestLedger: 1, oldestLedgerCloseTime: "0" };
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  try {
+    await assert.rejects(
+      submitSignedXdr({ rpcUrl: `http://127.0.0.1:${port}`, networkPassphrase: TESTNET }, signed.toXDR(), { times: 5, delayMs: 1 }),
+      /RPC rejected the transaction \(ERROR\)/,
+    );
+    assert.equal(sent.length, 3); // retried after each TRY_AGAIN_LATER, stopped at the ERROR
+    assert.ok(sent.every((x) => x === signed.toXDR())); // always the same signed transaction: it cannot pay twice
+  } finally {
+    server.close();
+  }
+});

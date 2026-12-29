@@ -256,6 +256,7 @@ const copyBtn = (text) => {
 };
 
 const pay = async (invoice, amount) => {
+  if (paying.has(invoice.id)) return; // a second click before the row re-renders must not pay twice
   paying.add(invoice.id);
   setMsg($("payMsg"), `Submitting a real testnet transfer to ${short(invoice.wAddress, 8, 8)}…`);
   refresh();
@@ -271,12 +272,14 @@ const pay = async (invoice, amount) => {
 };
 
 const settle = async (invoice) => {
+  if (settling.has(invoice.id)) return;
   settling.add(invoice.id);
   setMsg($("payMsg"), `Paying out ${invoice.unsettledAmount} ${invoice.asset} from the treasury…`);
   refresh();
   try {
     const s = await post(`/api/invoices/${invoice.id}/settle`, {});
-    setMsg($("payMsg"), `Paid out ${s.amount} ${invoice.asset} to ${short(s.to, 6, 6)} in tx ${short(s.txHash, 8, 8)}.`, "ok");
+    const parts = s.breakdown?.length > 1 ? `: ${s.breakdown.map((l) => `${l.amount} to ${l.label || short(l.to, 6, 6)}`).join(", ")}` : ` to ${short(s.to, 6, 6)}`;
+    setMsg($("payMsg"), `Paid out ${s.amount} ${invoice.asset}${parts}, in tx ${short(s.txHash, 8, 8)}.`, "ok");
   } catch (err) {
     setMsg($("payMsg"), `Payout failed: ${err.message}`, "err");
   } finally {
@@ -425,7 +428,7 @@ const renderDeps = (deps) => {
   if (key === depsKey) return;
   depsKey = key;
   $("deps").replaceChildren(...(deps.length ? deps.map((d) => {
-    const sweep = el("button", { className: "icon", type: "button", textContent: `sweep ${d.unsettledAmount}`, disabled: Number(d.unsettledAmount) <= 0 });
+    const sweep = el("button", { className: "icon", type: "button", textContent: Number(d.unsettledAmount) > 0 ? `sweep ${d.unsettledAmount}` : "nothing to sweep", disabled: Number(d.unsettledAmount) <= 0 });
     sweep.addEventListener("click", async () => {
       sweep.disabled = true;
       try { const r = await post(`/api/invoices/${d.id}/settle`, {}); setMsg($("depMsg"), `Swept ${r.amount} ${d.asset} to your payout address`, "ok"); }
@@ -433,7 +436,7 @@ const renderDeps = (deps) => {
       refresh();
     });
     return el("div", { className: "row", style: "justify-content:space-between" },
-      el("div", {}, el("b", { textContent: d.customerRef }), el("span", { className: "muted", textContent: ` · ${d.receivedAmount} ${d.asset} in ${d.depositCount} deposit${d.depositCount === 1 ? "" : "s"}` }),
+      el("div", {}, el("b", { textContent: d.customerRef }), el("span", { className: "muted", textContent: ` · ${d.receivedAmount} ${d.asset} received in ${d.depositCount} deposit${d.depositCount === 1 ? "" : "s"}${Number(d.settledAmount) > 0 ? `, ${d.settledAmount} swept` : ""}` }),
         el("div", {}, el("a", { className: "mono", href: d.checkoutPath, target: "_blank", rel: "noopener", textContent: `${d.wAddress.slice(0, 10)}…${d.wAddress.slice(-8)}` }))),
       el("div", { className: "row" }, copyText(d.wAddress), sweep));
   }) : [el("div", { className: "muted", textContent: "No deposit addresses yet." })]));

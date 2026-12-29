@@ -238,7 +238,7 @@ export const createStore = (opts: StoreOptions): Router => {
       const sub = await wpay.getSubscription(req.params.id);
       const payUrl = `${opts.wpayPublicUrl}${sub.managePath}`;
       const body = sub.active
-        ? `<p class="ok">Membership ${esc(number)} is paid until ${esc(new Date(sub.paidThrough ?? "").toUTCString())}.</p>
+        ? `<p class="ok">Membership ${esc(number)} is paid until ${esc(new Date(sub.paidThrough ?? "").toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }))} UTC.</p>
            <div class="card"><b>This month's letter</b><span class="muted">Only members can read this. It is here because your subscription address has been paid.</span></div>
            <p class="muted"><a href="${esc(payUrl)}">Add another period</a> whenever you like.</p>`
         : `<p>Membership ${esc(number)} is ${sub.status === "LAPSED" ? "lapsed" : "not started yet"}.</p>

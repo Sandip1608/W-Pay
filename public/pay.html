@@ -86,6 +86,7 @@ let message = { text: "", kind: "" };
 let last = "";
 
 const payTest = async () => {
+  if (paying) return; // one payment at a time: a quick second click must not start another
   paying = true;
   message = { text: "Submitting a real transfer from the test wallet…", kind: "" };
   last = ""; refresh();
@@ -101,6 +102,9 @@ const payTest = async () => {
 
 // Pay from the customer's own browser wallet: the server prepares the transfer, the wallet signs it.
 const payWallet = async () => {
+  // One wallet flow at a time. The button is disabled only at the next render, and a second click
+  // before that would ask the wallet to sign a second payment for the same invoice.
+  if (paying) return;
   paying = true;
   message = { text: "Connecting to your wallet…", kind: "" };
   last = ""; refresh();
@@ -203,7 +207,8 @@ const render = (inv) => {
       el("div", { className: "addr", textContent: inv.wAddress })),
     openKind ? amountInput(inv) : null,
     closed ? null : buttons,
-    el("div", { className: `msg ${message.kind}`, role: "status", textContent: message.text }),
+    // Once the invoice is paid, an error from an earlier attempt is no longer true: don't show it.
+    settled && message.kind === "err" ? null : el("div", { className: `msg ${message.kind}`, role: "status", textContent: message.text }),
     payments,
     closed ? null : el("div", { className: "note", textContent: "No memo needed: this address is unique to this invoice. Use a wallet that supports Stellar muxed contract (W…) addresses. This page updates by itself once the payment is seen on the network." }),
   ].filter(Boolean));

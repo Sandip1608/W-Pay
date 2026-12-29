@@ -63,6 +63,14 @@ export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
         status: s.status,
         amount: fromStroops(s.amount),
         to: s.to_address,
+        // Who received what, when the payout was split (merchant, partners, platform fee).
+        breakdown: s.breakdown
+          ? (JSON.parse(s.breakdown) as { to: string; amount: string; label?: string }[]).map((l) => ({
+              to: l.to,
+              amount: fromStroops(BigInt(l.amount)),
+              label: l.label ?? null,
+            }))
+          : [],
         txHash: s.tx_hash,
         explorerUrl: s.tx_hash ? `${EXPLORER_TX}${s.tx_hash}` : null,
       });

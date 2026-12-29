@@ -43,9 +43,12 @@ on-chain event is seen, exactly as before.
 
 Status of wallet support, as far as public sources show (not tested here): Freighter's release notes list
 "send to muxed contract (W) addresses" from extension 5.52.0 and in the mobile app; exchanges generally
-cannot withdraw to a `W...` address yet. The button was tested on testnet with a locally signed transaction
-standing in for the wallet popup, and in a browser with no wallet installed (it says so and falls back to
-the address). It has not been clicked through with a real wallet extension.
+cannot withdraw to a `W...` address yet. The button was clicked through with the Freighter extension (in
+Brave) on testnet on 29 December 2026: Freighter showed the 1 XLM transfer to the invoice's `W...` address,
+signed it, and the invoice was paid by
+[`b7ebcfec…b918e607`](https://stellar.expert/explorer/testnet/tx/b7ebcfecde04c082996704fa22ea17a83facb04d061b4e1f00d56e75b918e607).
+Rejecting in the wallet leaves the invoice unpaid with "The user rejected this request". In a browser with
+no wallet installed the page says so and falls back to the address.
 
 **On your own site.** Create the invoice from your server, then put one tag where the button should be:
 

@@ -71,6 +71,7 @@ const say = (text, bad = false) => {
 };
 
 const payTest = async (sub) => {
+  if (busy) return; // one payment at a time
   busy = true;
   say("Sending the payment from the test wallet…");
   try {
