@@ -28,5 +28,9 @@ services:
         value: "true"
       - key: AUTO_SETTLE
         value: "false"
+      # Fixed prices for the demo's dollar and euro amounts. The public price feed refuses most calls
+      # from a shared host's address (HTTP 429), and the money here is testnet money.
+      - key: PRICE_STATIC
+        value: '{"XLM":{"USD":0.115,"EUR":0.098},"USDC":{"USD":1,"EUR":0.85}}'
       - key: RATE_LIMIT_PER_MINUTE
         value: "60"

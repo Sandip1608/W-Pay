@@ -29,6 +29,10 @@ export const CONTRACT_ERRORS: Record<number, string> = {
   9: "the waiting period is outside the allowed range",
   10: "no such note exists",
   11: "this deposit was already dealt with",
+  12: "this treasury's code changes only with its guardian's post-quantum signature",
+  13: "that is not this treasury's guardian key",
+  14: "the watchtower has not noted this deposit as described: another invoice, sender, asset or amount, or no note at all",
+  15: "these payout terms do not hash to this invoice's id, so this address cannot pay them",
 };
 
 export type Verdict =
@@ -227,6 +231,7 @@ export const attacksOn = (t: AttackTarget): Attack[] => [
       i128(1n),
       xdr.ScVal.scvBytes(Buffer.alloc(32, 7)),
       i128(0n),
+      xdr.ScVal.scvBytes(Buffer.alloc(32, 9)),
     ],
   },
 ];
