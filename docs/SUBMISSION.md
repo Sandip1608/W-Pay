@@ -1,7 +1,17 @@
 # Submission notes: Stellar Hacks: Full Orbit
 
-Text and a demo plan for the DoraHacks entry. Scoring is working product 30, innovation 25, market fit 25,
-code quality 20, so each part below says which of those it is evidence for.
+Text, links and the demo video's chapters for the DoraHacks entry. Scoring is working product 30, innovation
+25, market fit 25, code quality 20, so the video chapters say which of those each part is evidence for.
+
+## Links
+
+| | |
+| --- | --- |
+| Live demo (Stellar testnet) | <https://w-pay.onrender.com> · [marketplace](https://w-pay.onrender.com/market) · [the "operator is gone" lab](https://w-pay.onrender.com/lab) · [wallets](https://w-pay.onrender.com/wallets) |
+| Repository | <https://github.com/Sandip1608/W-Pay> |
+| Demo video (4:37) | **VIDEO LINK: add after uploading** |
+| Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
+| Every claim, with its transaction | [docs/EVIDENCE.md](EVIDENCE.md) |
 
 ## One line
 
@@ -11,9 +21,10 @@ disappears, sellers and buyers take what is theirs without it.
 
 ## Description (paste into DoraHacks)
 
-**Problem.** A business taking payments on Stellar has to tell them apart. Today that means asking payers to
-type a memo, which they forget or mistype, or opening an account per customer, which costs reserves and
-keys. Either way someone ends up matching payments to orders by hand and refunding mistakes manually.
+**Problem.** A marketplace takes the buyer's payment, keeps its fee and owes the rest to the seller. On
+Stellar today it has to tell payments apart with a memo, which buyers forget or mistype, or with an account
+per customer, which costs reserves and keys. And from the moment the buyer pays until the seller is paid
+out, the marketplace simply holds the money: sellers and buyers have to trust it to stay honest and online.
 
 **What W-Pay does.** Protocol 30 added muxed contract addresses (CAP-84): one contract address plus a 64-bit
 id is a valid `W...` address. W-Pay turns one treasury contract into an unlimited number of invoice
@@ -38,7 +49,8 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
   and nothing is ever pulled from a wallet. No allowance to grant, nothing to revoke.
 - If the service disappears, nobody is stuck. After a set period of operator silence the contract lets
   merchants collect what their invoices owe them and payers take back the rest, each with their own key. A
-  separate watchtower key covers payments that arrive after the service stopped. Proven on testnet, and
+  separate watchtower key covers payments that arrive after the service stopped; on the hosted demo a second
+  copy of it runs on GitHub's machines, apart from the server. Proven on testnet, and
   anyone can try it in a browser at `/lab`: a treasury whose operator key was thrown away, plus nine theft
   attempts simulated on the public RPC.
 - Addresses a merchant computes offline from its own order reference and a secret key: ten thousand
@@ -77,30 +89,34 @@ feature above. 133 service tests (87% line coverage, reported on every run) and 
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 
-## Demo video plan (about three minutes)
+## Demo video (4:37)
 
-| Time | Show | Say | Evidence for |
+`W-Pay demo - narrated.mp4`, recorded against the hosted demo, so every page in it is one judges can open.
+The real Varial (Freighter) extension signs the payment on camera.
+
+| Time | Chapter | Shows | Evidence for |
 | --- | --- | --- | --- |
-| 0:00 | Two payments with a mistyped memo in a block explorer | The problem: payments that do not say what they are for | Market fit |
-| 0:20 | Dashboard: create a merchant, create a 5 USDC invoice | One call, one address, nothing for the payer to type | Working product |
-| 0:45 | Checkout page and QR, pay it, row turns PAID, webhook DELIVERED | Reconciled in seconds with a signed webhook | Working product |
-| 1:10 | The transaction on Stellar Expert: `to_muxed_id` in the transfer event | This is CAP-84: one contract, the id names the invoice | Innovation |
-| 1:30 | Send too much, then pay an expired invoice | Both come back by themselves, with the refund transaction | Innovation |
-| 1:55 | Invoice with a split, click Pay out, one transaction with three recipients | The contract will only pay the recipients recorded for the invoice | Innovation |
-| 2:15 | `/store`: buy the star map, pay, licence key appears; then Join and the subscriber page | A real shop on the public SDK; subscriptions with nothing pulled from the wallet | Market fit, innovation |
-| 2:35 | `/lab`: the door is open, click Collect and Take back, then Run the nine attempts | The operator's key is gone and the seller and buyer still get paid; nine thefts refused by the network | Innovation, working product |
-| 2:50 | `npm run check` passing, CI page, the judges table in the README | Tested, linted, one command to run | Code quality |
-
-Record against the hosted demo so the URL in the video is the one judges can open.
+| 0:00 | The idea | Animated: the problem (memos, an account per customer, trusting the platform), one contract becoming an address per order, the money flow (95/5 split, the watchtower, automatic refunds, collecting if the platform is gone) | Innovation, market fit |
+| 1:15 | Orbit Market | A buyer picks a poster; the order's own address names the seller's 95% and the platform's 5% | Market fit |
+| 1:39 | Pay with a real wallet | Checkout, the 14-wallet chooser, Varial showing the exact transfer, PAID with no memo | Working product |
+| 2:15 | One transaction, two payees | The contract pays the seller and the platform together; the seller reads the order's terms from the contract | Innovation, working product |
+| 2:50 | The operator is gone | The lab: a treasury whose operator key was thrown away; nine unauthorised attempts to move the money, all refused by the network | Innovation |
+| 3:21 | Mistakes refund themselves | Dashboard: a 1 XLM invoice paid, overpaid by 0.1, the excess returned automatically | Working product |
+| 4:10 | Also built | Payment links, deposit addresses, subscriptions, x402 and prepaid tabs, offline addresses, post-quantum upgrades, SDK; every claim backed by a transaction | Innovation, code quality |
 
 ## Before submitting
 
-- [ ] Repository is public.
-- [ ] Hosted demo is up and its URL is at the top of the README and in the DoraHacks entry.
-- [ ] Video is uploaded and linked in both places.
-- [ ] `npm run check` and the CI run on `main` are green.
-- [ ] `DEMO_STORE=true` is set on the host and `/store` opens.
-- [ ] `DEMO_LAB=true` is set on the host and `/lab` shows a treasury (the first one opens five minutes after start).
-- [ ] `WATCHTOWER_SECRET` and `WATCHTOWER_IN_PROCESS=true` are set on the host, and a test invoice can be paid out (without a running watchtower, payouts wait forever).
-- [ ] The three badges at the top of the README are green; the contract-build workflow has not run on GitHub yet.
-- [ ] Create one invoice of each kind on the hosted demo so the dashboard is not empty when a judge opens it.
+Ticked items were checked on 29 December 2026.
+
+- [ ] Repository is public. (The GitHub watchtower's schedule starts by itself once it is.)
+- [ ] GitHub repository description and website are set.
+- [x] Hosted demo is up and its URL is at the top of the README.
+- [ ] Video is uploaded (YouTube, unlisted) and linked in the README, in **Links** above and in the DoraHacks entry.
+- [x] `npm run check` and every workflow on `main` (CI, evidence, contract build) are green, so the README badges are too.
+- [x] `DEMO_STORE=true` on the host: `/store` and `/market` open, with two sample shops in the marketplace.
+- [x] `DEMO_LAB=true` on the host: `/lab` shows a treasury, collect and take back work, nine of nine attempts refused.
+- [x] `WATCHTOWER_SECRET` and `WATCHTOWER_IN_PROCESS=true` on the host; payouts go through. `WATCHTOWER_SECRET` is also a repository secret for the GitHub watchtower.
+- [x] `DATABASE_URL` on the host: merchants and invoices survive restarts and deploys.
+- [x] `npm run verify:evidence`: every cited transaction holds.
+- [ ] The Gemini API keys used for the narration are deleted in AI Studio (both were pasted into a chat).
+- [ ] DoraHacks entry submitted with the description above, the repository and the video.
