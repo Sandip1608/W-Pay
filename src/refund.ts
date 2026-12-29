@@ -25,7 +25,26 @@ export const invoiceRefundStroops = (rows: RefundRow[]): bigint =>
  * Sends queued refunds from the treasury back to the address that paid. Rows are created by the
  * poller inside the same transaction that records the deposit, so this module only submits.
  */
-export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book, attestation: Attestation) => {
+/** The treasury calls a refund can make. Tests pass a fake; the service uses Stellar. */
+export interface RefundChain {
+  refund: typeof submitTreasuryRefund;
+  giveBack: typeof submitTreasuryGiveBack;
+  withdraw: typeof submitTreasuryWithdraw;
+}
+const stellarRefundChain: RefundChain = {
+  refund: submitTreasuryRefund,
+  giveBack: submitTreasuryGiveBack,
+  withdraw: submitTreasuryWithdraw,
+};
+
+export const createRefunder = (
+  db: Db,
+  config: Config,
+  webhooks: WebhookDispatcher,
+  book: Book,
+  attestation: Attestation,
+  chain: RefundChain = stellarRefundChain,
+) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
   const inFlight = new Set<Promise<void>>();
 
@@ -57,7 +76,9 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
         return;
       }
     }
-    // Claim it first: a refund is submitted at most once unless it definitely failed.
+    // Claim it first: a refund is submitted at most once unless it definitely failed. Without this,
+    // a restart in mid-send (resumeQueued) or the hold timer would send the same refund again.
+    if (!db.markRefundAttempted(refundId)) return;
     const row = db.getRefund(refundId);
     if (!row) return;
 
@@ -71,11 +92,11 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
         stroops: BigInt(row.amount),
       };
       const tx = source
-        ? await submitTreasuryRefund({ ...net, muxedId: source.muxed_id })
+        ? await chain.refund({ ...net, muxedId: source.muxed_id })
         : row.event_id
           ? // Marked in the contract as dealt with, so a watchtower note for it can never pay it again.
-            await submitTreasuryGiveBack({ ...net, assetContractId: row.asset_contract_id, reference: depositReference(row.event_id) })
-          : await submitTreasuryWithdraw({ ...net, assetContractId: row.asset_contract_id });
+            await chain.giveBack({ ...net, assetContractId: row.asset_contract_id, reference: depositReference(row.event_id) })
+          : await chain.withdraw({ ...net, assetContractId: row.asset_contract_id });
       db.updateRefund(row.id, "SENT", tx.txHash, null);
       log("info", "refund sent", {
         refundId: row.id,

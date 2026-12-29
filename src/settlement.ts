@@ -102,7 +102,18 @@ export const earnedStroops = (db: Db, invoice: InvoiceRow): bigint =>
     ? BigInt(db.getTab(invoice.id)?.spent ?? "0")
     : BigInt(invoice.received_amount) - invoiceRefundStroops(db.refundsForInvoices([invoice.id]));
 
-export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book) => {
+/** The treasury call a payout makes. Tests pass a fake; the service uses Stellar. */
+export interface SettleChain {
+  settle: typeof submitTreasurySettle;
+}
+
+export const createSettler = (
+  db: Db,
+  config: Config,
+  webhooks: WebhookDispatcher,
+  book: Book,
+  chain: SettleChain = { settle: submitTreasurySettle },
+) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
 
   const settle = async (invoiceId: string): Promise<SettlementRow> => {
@@ -137,7 +148,7 @@ export const createSettler = (db: Db, config: Config, webhooks: WebhookDispatche
           `deposit could not be recorded in the treasury contract: ${err instanceof Error ? err.message : String(err)}`,
         );
       });
-      const tx = await submitTreasurySettle({
+      const tx = await chain.settle({
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
         adminSecret,
