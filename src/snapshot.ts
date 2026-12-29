@@ -112,7 +112,7 @@ const watchWrites = (sql: Database.Database): (() => number) => {
 
 export const createSnapshotter = (sql: Database.Database, pool: pg.Pool, generation: number, intervalMs: number) => {
   const changes = sql.prepare<[], number>("SELECT total_changes()").pluck();
-  const writes = watchWrites(sql);
+  let writes = watchWrites(sql);
   let saved = { writes: -1, changes: -1, at: 0 }; // nothing saved yet by this process: the first tick saves
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> | undefined;
@@ -157,6 +157,8 @@ export const createSnapshotter = (sql: Database.Database, pool: pg.Pool, generat
   return {
     status,
     start: (): void => {
+      // Tables created after this snapshotter (the demo marketplace's, say) are watched from here on.
+      writes = watchWrites(sql);
       tick();
       timer = setInterval(tick, intervalMs);
     },

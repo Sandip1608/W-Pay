@@ -14,7 +14,8 @@ can be put behind a post-quantum key as well, checked by the network itself (**C
 Protocol 30). Built for *Stellar Hacks: Full Orbit*. Runs on testnet.
 
 **Try it: [w-pay.onrender.com](https://w-pay.onrender.com)** (testnet). [Dashboard](https://w-pay.onrender.com) ·
-[demo store](https://w-pay.onrender.com/store) · [the "operator is gone" lab](https://w-pay.onrender.com/lab).
+[**marketplace**](https://w-pay.onrender.com/market) · [demo store](https://w-pay.onrender.com/store) ·
+[the "operator is gone" lab](https://w-pay.onrender.com/lab) · [which wallets can pay a `W...` address](https://w-pay.onrender.com/wallets).
 It runs on a free host that sleeps when idle: the first page can take a minute to load, and the lab's first
 treasury opens five minutes after the server wakes. The host has no disk, so the server keeps a copy of its
 database in Postgres and restores it at boot: merchants, API keys and invoices survive restarts and deploys
@@ -36,6 +37,7 @@ treasury address, and starts the API, the dashboard and the hosted checkout page
 | | |
 | --- | --- |
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare. |
+| **Try the marketplace** | Open `/market` (on with `DEMO_STORE=true`): Orbit Market, built only on the SDK and webhooks. Open a shop (a testnet account is made for you), list something, buy it, and watch the contract pay the seller 95% and the platform 5% in one transaction. The seller's dashboard reads each order's terms from the contract and shows how to collect without the platform. |
 | **Try the operator-gone lab** | Open `/lab` on a demo started with `DEMO_LAB=true`: a real treasury whose operator key was thrown away. Collect as the merchant, take back the overpayment as the payer, then run nine theft attempts and read the network's answer to each. |
 | **Check every claim, with no key** | `npm run verify:evidence` looks up every transaction and contract this repository cites on Stellar's public Horizon and RPC. `npm run verify:wasm` checks that the treasury on testnet runs the contract in this repository, byte for byte. |
 | **Tests** | `npm run check`: typecheck, lint and 124 service tests, no network needed (the Postgres one runs in CI). `(cd contracts/treasury && cargo test)`: 47 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |

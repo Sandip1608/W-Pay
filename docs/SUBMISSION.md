@@ -55,9 +55,13 @@ The same mechanism also serves shops and freelancers invoicing in stablecoins, e
 a deposit address per customer, subscription businesses, and API providers charging agents per call. No
 outside business uses it yet.
 
-**Proof it fits.** The repository includes Orbit Supply, a small shop built only on the public SDK, the pay
-button and signed webhooks, with a membership sold as a subscription. It runs on the hosted demo at
-<https://w-pay.onrender.com/store>.
+**Proof it fits.** The repository includes **Orbit Market**, a small multi-seller marketplace built only on
+the public SDK and signed webhooks, the case W-Pay is for: sellers open a shop with their own Stellar address,
+every order's address binds the seller's 95% and the platform's 5%, the contract pays both in one transaction,
+and each seller's dashboard reads its orders' terms from the contract and shows how to collect without the
+platform (<https://w-pay.onrender.com/market>). Orbit Supply, a one-merchant shop with a membership sold as a
+subscription, runs beside it (<https://w-pay.onrender.com/store>). Which wallets can pay a `W...` address is
+tracked openly at <https://w-pay.onrender.com/wallets> and in [WALLETS.md](WALLETS.md).
 `npm run compare:cost` puts numbers on the alternative: 10,000 customers with an account each lock 10,000 XLM
 in reserves (15,000 with USDC); with W-Pay nothing is locked and about 1,984 XLM is spent on fees, measured on
 testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with more than about 11 deposits each).

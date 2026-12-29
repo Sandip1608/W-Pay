@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%233b2fd1%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-family=%27Arial%27 font-weight=%27700%27 font-size=%2720%27 fill=%27white%27 text-anchor=%27middle%27%3EW%3C/text%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which wallets can pay a W… address? — W-Pay</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7; --ok: #0f7a4d; --warn: #8a5a00; --bad: #a32222;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37; --accent: #8f86ff; --accent-ink: #111216; --field: #14151a; --ok: #6fdca8; --warn: #f0c060; --bad: #ff9a94; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 800px; margin: 0 auto; padding: 28px 20px 64px; display: grid; gap: 18px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  h2 { margin: 0; font-size: 16px; }
+  p { margin: 0; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; min-width: 0; }
+  button { font: inherit; font-weight: 600; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); padding: 8px 14px; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  a { color: var(--accent); }
+  code, .mono { font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  ol.setup { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+  .door { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--field); display: grid; gap: 4px; }
+  .door b { font-size: 17px; }
+  .shut b { color: var(--warn); } .open b { color: var(--ok); }
+  .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .action { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: var(--field); display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .result { font-size: 13.5px; overflow-wrap: anywhere; }
+  .ok { color: var(--ok); } .no { color: var(--bad); } .wait { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 7px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; border-top: 0; }
+  .tag { font: 600 11.5px var(--mono); padding: 1px 7px; border-radius: 99px; border: 1px solid currentColor; white-space: nowrap; }
+  pre { margin: 0; font: 12px/1.5 var(--mono); overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  .wallets { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+  .wallets button { background: var(--field); color: var(--ink); border-color: var(--line); text-align: left; font-weight: 500; }
+  .wallets button:hover { border-color: var(--accent); }
+  .pay { display: grid; grid-template-columns: 180px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 560px) { .pay { grid-template-columns: 1fr; } }
+  .pay img { width: 180px; height: 180px; background: #fff; border-radius: 9px; padding: 8px; }
+  .addr { font: 13px var(--mono); overflow-wrap: anywhere; background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1><span>W</span>-Pay · which wallets can pay a W… address?</h1>
+    <p>W-Pay's invoice addresses are CAP-84 muxed contract addresses, new in Stellar Protocol 30. Not every wallet's Send screen accepts one yet, and public sources say little. Help find out: pick your wallet and send 0.1 testnet XLM to the address it gives you. A payment that arrives proves the wallet works. <a href="/">← dashboard</a></p>
+  </div>
+
+  <section>
+    <h2>1. Which wallet are you testing?</h2>
+    <div class="wallets" id="wallets"></div>
+    <p id="startMsg" class="result"></p>
+  </section>
+
+  <section id="check" hidden>
+    <h2 id="checkTitle">2. Send 0.1 XLM on testnet to this address</h2>
+    <div class="pay">
+      <img id="qr" alt="QR code of the address">
+      <div style="display:grid;gap:10px;min-width:0">
+        <div class="addr" id="addr"></div>
+        <div class="row"><button type="button" id="copy">Copy address</button><span class="mono">amount: 0.1 XLM · network: testnet · no memo</span></div>
+        <p id="status" class="result wait" role="status">Waiting for the payment to appear on the network…</p>
+        <div class="row" id="reportRow">
+          <button type="button" class="quiet" data-outcome="refused">My wallet refused this address</button>
+          <button type="button" class="quiet" data-outcome="could-not-send">I could not send it for another reason</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What has been seen so far</h2>
+    <p>"Paid" counts payments that arrived from that wallet's check, so each one is a transaction you can look up. Problems are what testers reported.</p>
+    <div class="scroll"><table><thead><tr><th>Wallet</th><th>Paid a W… address</th><th>Reported problems</th><th>Last payment</th></tr></thead><tbody id="results"><tr><td colspan="4">Loading…</td></tr></tbody></table></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter((k) => k != null)); return n; };
+let check = null;
+let timer = null;
+let busy = false;
+
+const json = async (url, opts) => {
+  const res = await fetch(url, opts);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.message || `HTTP ${res.status}`);
+  return body;
+};
+
+const results = async () => {
+  try {
+    const { wallets } = await json("/api/public/wallet-checks");
+    // The wallet buttons come from the same list the server records against.
+    if (!$("wallets").children.length) {
+      $("wallets").replaceChildren(...wallets.map((w) => { const b = el("button", { type: "button", textContent: w.name }); b.addEventListener("click", () => start(w)); return b; }));
+    }
+    $("results").replaceChildren(...wallets.map((w) => el("tr", {},
+      el("td", { textContent: w.name }),
+      el("td", { className: w.paid ? "ok" : "", textContent: w.paid ? `yes · ${w.paid} payment${w.paid === 1 ? "" : "s"}` : w.attempts ? "not yet" : "not tested yet" }),
+      el("td", { className: w.reportedProblems ? "no" : "", textContent: w.reportedProblems ? `${w.reportedProblems}${w.notes.length ? `: ${w.notes.join("; ")}` : ""}` : "—" }),
+      el("td", {}, w.lastPayment ? el("a", { href: w.lastPayment.explorerUrl, target: "_blank", rel: "noopener", className: "mono", textContent: `${w.lastPayment.txHash.slice(0, 8)}… ↗` }) : "—"))));
+  } catch { /* keep what is shown */ }
+};
+
+const poll = async () => {
+  if (!check) return;
+  try {
+    const r = await json(`/api/public/wallet-checks/${check.id}`);
+    if (r.result === "paid") {
+      clearInterval(timer);
+      $("status").className = "result ok";
+      $("status").replaceChildren(`✓ It works: ${check.name} paid a W… address. `, el("a", { href: r.payment.explorerUrl, target: "_blank", rel: "noopener", textContent: "See the transaction ↗" }));
+      $("reportRow").hidden = true;
+      results();
+    }
+  } catch { /* try again on the next tick */ }
+};
+
+const start = async (wallet) => {
+  if (busy) return;
+  busy = true;
+  $("startMsg").textContent = "Making an address for this check…";
+  try {
+    const c = await json("/api/public/wallet-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: wallet.id }) });
+    check = { ...c, name: wallet.name };
+    $("startMsg").textContent = "";
+    $("check").hidden = false;
+    $("checkTitle").textContent = `2. From ${wallet.name}, send 0.1 XLM on testnet to this address`;
+    $("addr").textContent = c.wAddress;
+    $("qr").src = c.qrPath;
+    $("status").className = "result wait";
+    $("status").textContent = "Waiting for the payment to appear on the network…";
+    $("reportRow").hidden = false;
+    clearInterval(timer);
+    timer = setInterval(poll, 3000);
+    $("check").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    $("startMsg").textContent = `Could not start a check: ${err.message}`;
+  } finally {
+    busy = false;
+  }
+};
+
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(check.wAddress); $("copy").textContent = "Copied"; } catch { /* select it by hand */ }
+  setTimeout(() => { $("copy").textContent = "Copy address"; }, 1200);
+});
+for (const b of document.querySelectorAll("[data-outcome]")) b.addEventListener("click", async () => {
+  if (!check) return;
+  const note = b.dataset.outcome === "refused" ? "the wallet did not accept the W address" : "";
+  try {
+    await json(`/api/public/wallet-checks/${check.id}/report`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ outcome: b.dataset.outcome, ...(note ? { note } : {}) }) });
+    clearInterval(timer);
+    $("status").className = "result no";
+    $("status").textContent = `Recorded: ${check.name} ${b.dataset.outcome === "refused" ? "refused the address" : "could not send"}. Thank you.`;
+    $("reportRow").hidden = true;
+    results();
+  } catch (err) { $("status").textContent = err.message; }
+});
+results();
+setInterval(results, 15000);
+</script>
+</body>
+</html>

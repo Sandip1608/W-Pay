@@ -79,6 +79,13 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // Orbit Market, the example marketplace at /market, is mounted with the shop. Its cut of each sale:
+  MARKET_FEE_BPS: z.coerce.number().int().min(0).max(5_000).default(500),
+  // On testnet the marketplace opens two sample shops and creates sellers' accounts with friendbot.
+  MARKET_TESTNET_HELPERS: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true" || v === "1"),
   // Serve the "operator is gone" lab under /lab: treasuries of their own whose operator key was thrown
   // away, for visitors to collect and reclaim from. Testnet only; it is ignored on any other network.
   DEMO_LAB: z

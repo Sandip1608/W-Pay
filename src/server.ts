@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "express";
 import type pg from "pg";
+import { createMarketplace } from "../examples/marketplace/market";
 import { createStore, signUpStore } from "../examples/store/store";
 import { type Config, loadConfig, log } from "./config";
 import { createContext } from "./http/context";
@@ -15,7 +16,9 @@ import { merchantsRoutes } from "./http/routes/merchants";
 import { paywallRoutes } from "./http/routes/paywall";
 import { subscriptionsRoutes } from "./http/routes/subscriptions";
 import { systemRoutes } from "./http/routes/system";
+import { walletsRoutes } from "./http/routes/wallets";
 import { securityHeaders } from "./http/security";
+import { networkName } from "./network";
 import { connectSnapshotDb, createSnapshotter, restoreSnapshot } from "./snapshot";
 
 /** `snapshot`: the Postgres copy restored before this call (see src/snapshot.ts), kept up to date from here. */
@@ -51,11 +54,46 @@ export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; ge
         credentials: () => signUpStore(self()),
       }),
     );
+    // Orbit Market: the marketplace case, sellers paid their share by the contract. Same rules as the
+    // shop: W-Pay only over HTTP and webhooks. Its tables sit in this database so a backup covers them.
+    const testnet =
+      config.MARKET_TESTNET_HELPERS && networkName(config.STELLAR_NETWORK_PASSPHRASE) === "testnet"
+        ? { horizonUrl: "https://horizon-testnet.stellar.org", friendbotUrl: "https://friendbot.stellar.org" }
+        : undefined;
+    app.use(
+      "/market",
+      createMarketplace({
+        get wpayUrl() {
+          return self();
+        },
+        wpayPublicUrl: "",
+        get selfUrl() {
+          return `${self()}/market`;
+        },
+        basePath: "/market",
+        sql: db.sql,
+        fallbackPlatformAddress: ctx.payerPublicKey,
+        signUp: async (payoutAddress) => {
+          const res = await fetch(`${self()}/api/merchants`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: "Orbit Market", payoutAddress }),
+          });
+          if (!res.ok) throw new Error(`W-Pay signup failed with ${res.status}`);
+          return (await res.json()) as { apiKey: string; webhookSecret: string };
+        },
+        feeBps: config.MARKET_FEE_BPS,
+        testnet,
+        seed: Boolean(testnet),
+        log: (msg, fields) => log("info", msg, fields),
+      }),
+    );
   }
 
   // Order matters: the demo webhook reads the raw body, so `system` installs the JSON parser itself.
   systemRoutes(app, ctx, snapshotter);
   merchantsRoutes(app, ctx);
+  walletsRoutes(app, ctx);
   invoicesRoutes(app, ctx);
   checkoutRoutes(app, ctx);
   accountsRoutes(app, ctx);
@@ -73,6 +111,9 @@ export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; ge
   });
   // The subscriber's page: where to pay and how long the subscription is paid for.
   // The "operator is gone" lab. The page explains itself when the lab is switched off.
+  app.get("/wallets", (_req, res) => {
+    res.sendFile(path.join(publicDir, "wallets.html"));
+  });
   app.get("/lab", (_req, res) => {
     res.sendFile(path.join(publicDir, "lab.html"));
   });

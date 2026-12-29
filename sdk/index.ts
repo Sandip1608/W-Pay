@@ -9,7 +9,8 @@
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
-export type InvoiceStatus = "PENDING" | "PARTIALLY_PAID" | "PAID" | "OVERPAID" | "EXPIRED";
+/** What has been received against the price. Expiry is not a status: see `Invoice.expired`. */
+export type InvoiceStatus = "PENDING" | "UNDERPAID" | "PAID" | "OVERPAID";
 
 export interface Split {
   /** G... account or C... contract that receives this share. */
@@ -45,6 +46,9 @@ export interface Invoice {
   asset: string;
   expectedAmount: string;
   receivedAmount: string;
+  /** Past `expiresAt`: payments that arrive now are refunded, not credited. No webhook announces it. */
+  expired: boolean;
+  expiresAt: string | null;
   /** Path of the hosted checkout page on the W-Pay server. */
   checkoutPath: string;
   [field: string]: unknown;

@@ -39,6 +39,8 @@ const PRODUCTS: Product[] = [
   { sku: "soroban-notes", name: "Soroban field notes", blurb: "40 pages on writing contracts.", usd: "0.25" },
   { sku: "icon-pack", name: "Orbit icon pack", blurb: "120 SVG icons, MIT licensed.", usd: "0.50" },
 ];
+/** How long an order's price and address are held. */
+const ORDER_MINUTES = 30;
 const MEMBERSHIP = { name: "Orbit Supply members' letter", price: "0.5", asset: "XLM", periodDays: 30 };
 
 type OrderStatus = "AWAITING_PAYMENT" | "PART_PAID" | "PAID" | "EXPIRED";
@@ -111,7 +113,7 @@ export const createStore = (opts: StoreOptions): Router => {
       const order = orders.get(byInvoice.get(event.invoice.id) ?? "");
       if (order && event.type === "invoice.status_changed") {
         const paid = event.invoice.status === "PAID" || event.invoice.status === "OVERPAID";
-        order.status = paid ? "PAID" : event.invoice.status === "EXPIRED" ? "EXPIRED" : "PART_PAID";
+        order.status = paid ? "PAID" : "PART_PAID";
         // Fulfil exactly once, however many times the event is delivered.
         if (paid) order.licenceKey ??= `ORBIT-${randomBytes(8).toString("hex").toUpperCase()}`;
       }
@@ -153,7 +155,7 @@ export const createStore = (opts: StoreOptions): Router => {
         fiatAmount: product.usd,
         fiatCurrency: "USD",
         webhookUrl: `${opts.selfUrl}/webhook`,
-        expiresInMinutes: 30,
+        expiresInMinutes: ORDER_MINUTES,
       });
       orders.set(id, {
         id,
@@ -177,6 +179,8 @@ export const createStore = (opts: StoreOptions): Router => {
   router.get("/order/:id/status", (req, res) => {
     const order = orders.get(req.params.id);
     if (!order) return void res.status(404).json({ error: "no such order" });
+    // No webhook announces an expiry: an order that is still unpaid at its deadline has expired.
+    if (order.status !== "PAID" && Date.now() > Date.parse(order.createdAt) + ORDER_MINUTES * 60_000) order.status = "EXPIRED";
     res.json({ status: order.status, licenceKey: order.licenceKey });
   });
 
