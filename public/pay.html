@@ -5,6 +5,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%233b2fd1%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-family=%27Arial%27 font-weight=%27700%27 font-size=%2720%27 fill=%27white%27 text-anchor=%27middle%27%3EW%3C/text%3E%3C/svg%3E">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pay invoice — W-Pay</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
 <style>
   :root {
     color-scheme: light dark;
@@ -25,7 +27,13 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 440px; margin: 0 auto; padding: 32px 16px 56px; display: grid; gap: 16px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; display: grid; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; display: grid; gap: 16px; box-shadow: 0 1px 2px rgba(23,24,28,.04), 0 12px 32px rgba(23,24,28,.07); }
+  .pay-main { width: 100%; padding: 13px 16px; font-size: 16px; border-radius: 10px; }
+  button.demo { font-size: 13px; padding: 8px 12px; width: 100%; }
+  .qr-cap { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: -8px; }
+  .trust { display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; color: var(--muted); padding: 0 6px; }
+  .trust svg { flex: none; margin-top: 2px; color: var(--ok); }
+  .done .tick { display: inline-grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: var(--ok-bg); font-size: 34px; margin-bottom: 6px; animation: wp-in .3s ease-out; }
   .brand { font-size: 13px; color: var(--muted); text-align: center; }
   .brand b { color: var(--accent); }
   .merchant { font-size: 13px; color: var(--muted); }
@@ -53,17 +61,18 @@
   .progress { height: 6px; border-radius: 99px; background: var(--idle-bg); overflow: hidden; }
   .progress i { display: block; height: 100%; width: 0; background: var(--ok); transition: width 0.4s; }
   .done { text-align: center; padding: 6px 0; }
-  .done .tick { font-size: 44px; line-height: 1; color: var(--ok); }
   .pays { display: grid; gap: 4px; font-size: 13px; }
   .pays div { display: flex; justify-content: space-between; gap: 10px; }
   a { color: var(--accent); }
   .mono { font-family: var(--mono); font-size: 12.5px; }
 </style>
 </head>
-<body>
+<body data-nav="off">
 <main>
   <div class="brand"><b>W</b>-Pay · Stellar <span id="net">testnet</span></div>
   <div class="card" id="card"><div class="note">Loading invoice…</div></div>
+  <div class="trust"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    <span>You pay a Stellar smart contract, not a person. This address belongs to this payment alone, and who it pays was fixed when it was created: nobody can redirect it after you pay.</span></div>
 </main>
 <script src="/vendor/wallets-kit.js"></script>
 <script src="/vendor/varial-sdk.js"></script>
@@ -192,18 +201,18 @@ const render = (inv) => {
     el("span", { textContent: `−${r.amount} ${r.asset}` })));
   const pct = Math.min(100, (Number(inv.receivedAmount) / Number(inv.expectedAmount)) * 100);
 
-  const copy = el("button", { className: "ghost", type: "button", textContent: "Copy address" });
+  const copy = el("button", { className: "ghost", type: "button", textContent: "Copy address", style: "flex:none;padding:4px 10px;font-size:12.5px" });
   copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(inv.wAddress); copy.textContent = "Copied"; }
+    try { await navigator.clipboard.writeText(inv.wAddress); copy.textContent = "Copied"; window.wpayToast?.("Address copied", "ok"); }
     catch { window.prompt("Copy address", inv.wAddress); }
     setTimeout(() => { copy.textContent = "Copy address"; }, 1200);
   });
-  const walletBtn = el("button", { type: "button", disabled: paying, textContent: paying ? "Working…" : "Pay with your wallet" });
+  const walletBtn = el("button", { className: "pay-main", type: "button", disabled: paying, textContent: paying ? "Working…" : "Pay with your wallet" });
   walletBtn.addEventListener("click", payWallet);
-  const buttons = el("div", { className: "row" }, walletBtn, copy);
+  const buttons = el("div", { style: "display:grid;gap:8px" }, walletBtn);
   document.getElementById("net").textContent = inv.network || "testnet";
   if (inv.testPayAvailable && !closed) {
-    const b = el("button", { className: "ghost", type: "button", disabled: paying, textContent: openKind ? "Demo: send it from the test wallet" : `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
+    const b = el("button", { className: "demo", type: "button", disabled: paying, title: "Testnet only: a real transfer from the server's own test wallet", textContent: openKind ? "Demo: send it from the test wallet" : `Demo: pay ${inv.remainingAmount} ${inv.asset} from the test wallet` });
     b.addEventListener("click", payTest);
     buttons.append(b);
   }
@@ -239,12 +248,16 @@ const render = (inv) => {
             ? (inv.autoRefund ? `Paid. You sent more than requested; the extra is refunded to the sending address.` : `Paid — ${inv.receivedAmount} ${inv.asset} received (more than requested)`)
             : "Payment received. You can close this page." }))
       : inv.expired ? el("div", { className: "done" }, el("div", { textContent: inv.autoRefund ? "This invoice has expired. Anything sent to it now is refunded automatically." : "This invoice has expired. Please ask the merchant for a new one." }))
-      : el("div", { className: "qr" }, el("img", { src: `/api/public/invoices/${id}/qr.svg`, alt: "QR code of the payment address" })),
+      : el("div", { style: "display:grid;gap:14px" },
+          el("div", { className: "qr" }, el("img", { src: `/api/public/invoices/${id}/qr.svg`, alt: "QR code of the payment address" })),
+          el("div", { className: "qr-cap", textContent: "Scan with a Stellar wallet, or use the button below" })),
     openKind ? null : el("div", {},
       el("div", { className: "label", textContent: `Received ${inv.receivedAmount} of ${inv.expectedAmount} ${inv.asset}` }),
       el("div", { className: "progress" }, el("i", { style: `width:${pct}%` }))),
     closed ? null : el("div", {},
-      el("div", { className: "label", textContent: openKind ? `Send ${inv.asset} to` : `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
+      el("div", { style: "display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-bottom:4px" },
+        el("div", { className: "label", style: "margin:0", textContent: openKind ? `Send ${inv.asset} to` : `Send exactly ${inv.remainingAmount} ${inv.asset} to` }),
+        copy),
       el("div", { className: "addr", textContent: inv.wAddress })),
     openKind ? amountInput(inv) : null,
     closed ? null : buttons,

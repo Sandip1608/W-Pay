@@ -1,0 +1,71 @@
+/*
+ * Shared look for W-Pay's own pages: the top navigation, toasts, and small refinements to buttons,
+ * panels and focus. Each page keeps its own layout styles; the colour variables below are the same
+ * ones the pages define, so a page that sets them again simply wins.
+ */
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+  --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7; --ok: #0f7a4d; --bad: #a32222;
+  --shadow: 0 1px 2px rgba(23, 24, 28, 0.04), 0 4px 14px rgba(23, 24, 28, 0.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37;
+    --accent: #8f86ff; --accent-ink: #111216; --field: #14151a; --ok: #6fdca8; --bad: #ff9a94;
+    --shadow: none;
+  }
+}
+
+/* ── navigation ─────────────────────────────────────────────────────────── */
+.wp-nav {
+  position: sticky; top: 0; z-index: 50;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(8px); -webkit-backdrop-filter: saturate(1.4) blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+.wp-nav-inner { max-width: 1120px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 18px; }
+.wp-brand { font: 800 18px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.wp-brand span { color: var(--accent); }
+.wp-links { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; flex: 1; }
+.wp-links::-webkit-scrollbar { display: none; }
+.wp-links a {
+  font-size: 13.5px; font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap;
+  padding: 6px 10px; border-radius: 8px; transition: background 0.15s, color 0.15s;
+}
+.wp-links a:hover { color: var(--ink); background: var(--panel); }
+.wp-links a[aria-current="page"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.wp-net { font: 600 11px/1 ui-monospace, Menlo, Consolas, monospace; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 4px 8px; white-space: nowrap; }
+@media (max-width: 640px) {
+  .wp-nav-inner { flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
+  .wp-links { order: 3; flex-basis: 100%; margin: 0 -6px; }
+  .wp-net { margin-left: auto; }
+}
+
+/* ── toasts ─────────────────────────────────────────────────────────────── */
+.wp-toasts { position: fixed; right: 18px; bottom: 18px; z-index: 100; display: grid; gap: 8px; max-width: min(420px, calc(100vw - 36px)); pointer-events: none; }
+.wp-toast {
+  pointer-events: auto; display: flex; gap: 10px; align-items: flex-start;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+  border-radius: 10px; padding: 10px 14px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere;
+  box-shadow: 0 8px 28px rgba(23, 24, 28, 0.16); animation: wp-in 0.18s ease-out;
+}
+.wp-toast.ok { border-left-color: var(--ok); }
+.wp-toast.err { border-left-color: var(--bad); }
+.wp-toast button { all: unset; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1; margin-left: auto; padding: 0 2px; }
+.wp-toast.out { opacity: 0; transform: translateY(6px); transition: opacity 0.2s, transform 0.2s; }
+@keyframes wp-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (max-width: 640px) { .wp-toasts { left: 12px; right: 12px; bottom: 12px; max-width: none; } }
+
+/* ── refinements every page gets ────────────────────────────────────────── */
+section { box-shadow: var(--shadow); }
+button { transition: filter 0.15s, background 0.15s, transform 0.05s; }
+button:not(:disabled):hover { filter: brightness(1.08); }
+button:not(:disabled):active { transform: translateY(1px); }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+input:focus, select:focus { border-color: var(--accent); }
+/* A button that runs a testnet demo, not a real payment action: quiet and clearly marked. */
+button.demo { background: transparent; color: var(--muted); border: 1px dashed var(--line); font-weight: 500; }
+button.demo:not(:disabled):hover { color: var(--accent); border-color: var(--accent); filter: none; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

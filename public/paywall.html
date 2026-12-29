@@ -5,6 +5,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%233b2fd1%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-family=%27Arial%27 font-weight=%27700%27 font-size=%2720%27 fill=%27white%27 text-anchor=%27middle%27%3EW%3C/text%3E%3C/svg%3E">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pay-per-request — W-Pay</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
 <style>
   :root {
     color-scheme: light dark;
@@ -42,7 +44,7 @@
     <p>An API that charges per call with HTTP 402. No account and no API key: each request gets its own one-time <code>W…</code> address, so the payment itself identifies the request. Built for scripts and AI agents.</p>
   </div>
   <section>
-    <div><button id="go" type="button">Pay per request</button> <button id="goTab" type="button">Prepaid tab: pay once, call many times</button> <a href="/" style="margin-left:10px;font-size:13px">← dashboard</a></div>
+    <div><button id="go" type="button">Pay per request</button> <button id="goTab" type="button">Prepaid tab: pay once, call many times</button></div>
     <div class="steps" id="steps"><p>Click the button: the browser plays the part of an agent with a testnet wallet.</p></div>
   </section>
   <section>
