@@ -1,0 +1,31 @@
+name: Keep the demo awake
+
+# The hosted demo runs on a free plan that sleeps after fifteen minutes without a visit. The server
+# visits itself while it is up; this wakes it when it is not (a crash, a redeploy), and shows red
+# when the demo is down. Set the repository variable DEMO_URL to the site's address.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-awake
+  cancel-in-progress: true
+
+jobs:
+  visit:
+    name: Visit the hosted demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DEMO_URL: ${{ vars.DEMO_URL || 'https://w-pay.onrender.com' }}
+    steps:
+      # Three visits four minutes apart, so a late start of the next run leaves no fifteen-minute gap.
+      - run: |
+          for n in 1 2 3; do
+            if curl -fsS --retry 4 --retry-delay 20 --retry-all-errors --max-time 90 "$DEMO_URL/healthz"; then echo; else failed=1; fi
+            [ "$n" = 3 ] || sleep 240
+          done
+          [ -z "${failed:-}" ]

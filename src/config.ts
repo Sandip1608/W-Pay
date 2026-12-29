@@ -98,6 +98,14 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // A free host puts the service to sleep when nobody has visited for a while. With this set, the
+  // server asks for its own public /healthz every ten minutes, which counts as a visit. Render sets
+  // RENDER_EXTERNAL_URL by itself, and that is used when this is empty; "off" turns it off.
+  STAY_AWAKE_URL: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || v === "off" || /^https?:\/\//.test(v), "must be an http(s) URL, or off"),
   // How many lab runs are kept waiting. Each needs five minutes of silence before it opens.
   LAB_POOL: z.coerce.number().int().min(1).max(5).default(2),
   // When set, POST /api/merchants needs this value in the `X-Signup-Token` header. Unset = open signup.

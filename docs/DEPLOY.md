@@ -40,7 +40,14 @@ instance. Two instances on the same treasury would both try to refund and settle
 `render.yaml` in the repository root is a blueprint: in Render choose **New → Blueprint**, select the
 repository, and fill in `TREASURY_CONTRACT_ID` and `DEMO_PAYER_SECRET` when asked.
 
-The free plan has no persistent disk and sleeps when idle. After a restart the invoice list is empty and
+Two things keep a free instance from sleeping. The server visits its own public address every ten minutes
+(it finds the address in Render's `RENDER_EXTERNAL_URL`; set `STAY_AWAKE_URL` on another host, or `off` to
+stop it). And `.github/workflows/keep-awake.yml` visits it from GitHub every ten minutes, which also wakes
+it after a crash or a redeploy: set the repository variable `DEMO_URL` (Settings → Secrets and variables →
+Actions → Variables) to the site's address. GitHub runs schedules late when it is busy, so the workflow
+alone is not enough, and a private repository pays for its minutes.
+
+The free plan has no persistent disk. After a restart the invoice list is empty and
 the poller starts again from the latest ledger; payments already made stay on chain and in the treasury
 contract's own records. For a demo that keeps its history, attach a disk at `/app/data` (paid plan) or
 use a host with volumes.

@@ -56,7 +56,8 @@ a deposit address per customer, subscription businesses, and API providers charg
 outside business uses it yet.
 
 **Proof it fits.** The repository includes Orbit Supply, a small shop built only on the public SDK, the pay
-button and signed webhooks, with a membership sold as a subscription. It runs on the hosted demo at `/store`.
+button and signed webhooks, with a membership sold as a subscription. It runs on the hosted demo at
+<https://w-pay.onrender.com/store>.
 `npm run compare:cost` puts numbers on the alternative: 10,000 customers with an account each lock 10,000 XLM
 in reserves (15,000 with USDC); with W-Pay nothing is locked and about 1,984 XLM is spent on fees, measured on
 testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with more than about 11 deposits each).

@@ -103,6 +103,22 @@ export const createApp = (config: Config) => {
     );
   };
 
+  // Visit our own public address so that a host which sleeps idle services keeps this one up. It
+  // cannot wake a service that is already asleep: .github/workflows/keep-awake.yml does that.
+  let awake: NodeJS.Timeout | undefined;
+  const startStayAwake = (): void => {
+    const base = config.STAY_AWAKE_URL ?? process.env.RENDER_EXTERNAL_URL;
+    if (!base || base === "off") return;
+    const url = `${base.replace(/\/+$/, "")}/healthz`;
+    log("info", "staying awake: visiting our own public address every ten minutes", { url });
+    awake = setInterval(() => {
+      fetch(url, { signal: AbortSignal.timeout(20_000) }).catch((err: unknown) =>
+        log("warn", "stay-awake visit failed", { error: err instanceof Error ? err.message : String(err) }),
+      );
+    }, 10 * 60_000);
+    awake.unref();
+  };
+
   let http: Server | undefined;
   return {
     app,
@@ -122,6 +138,7 @@ export const createApp = (config: Config) => {
           refunder.startHoldTimer();
           ctx.keepalive.start();
           startWatchtower();
+          startStayAwake();
           ctx.lab.start();
           ctx.book.startReporter(config.TAB_REPORT_SECONDS * 1000);
           poller.start();
@@ -133,6 +150,7 @@ export const createApp = (config: Config) => {
     stop: async (): Promise<void> => {
       await poller.stop();
       refunder.stopHoldTimer();
+      clearInterval(awake);
       await ctx.keepalive.stop();
       await ctx.watchtower?.stop();
       await ctx.lab.stop();

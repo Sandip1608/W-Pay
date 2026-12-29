@@ -13,6 +13,11 @@ invoice addresses (`W...` = `C...` + a `uint64` id). No memos, no account per cu
 can be put behind a post-quantum key as well, checked by the network itself (**CAP-87**, ML-DSA, also new in
 Protocol 30). Built for *Stellar Hacks: Full Orbit*. Runs on testnet.
 
+**Try it: [w-pay.onrender.com](https://w-pay.onrender.com)** (testnet). [Dashboard](https://w-pay.onrender.com) ·
+[demo store](https://w-pay.onrender.com/store) · [the "operator is gone" lab](https://w-pay.onrender.com/lab).
+It runs on a free host that sleeps when idle: the first page can take a minute to load, and the lab's first
+treasury opens five minutes after the server wakes.
+
 ```bash
 npm install && npm run demo      # → http://127.0.0.1:3000
 ```
