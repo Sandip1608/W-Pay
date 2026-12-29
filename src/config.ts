@@ -85,6 +85,19 @@ const envSchema = z.object({
     .string()
     .default("false")
     .transform((v) => v === "true" || v === "1"),
+  // The watchtower's key. The server itself never needs it: `npm run watchtower` reads it, on another
+  // machine. It is used here only together with WATCHTOWER_IN_PROCESS.
+  WATCHTOWER_SECRET: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .refine((v) => v === undefined || StrKey.isValidEd25519SecretSeed(v), "must be a valid S... secret seed"),
+  // Run the watchtower inside this server, so that one command gives a working demo. It puts both
+  // keys on one machine, which is exactly what the watchtower exists to avoid: refused on mainnet.
+  WATCHTOWER_IN_PROCESS: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true" || v === "1"),
   // How many lab runs are kept waiting. Each needs five minutes of silence before it opens.
   LAB_POOL: z.coerce.number().int().min(1).max(5).default(2),
   // When set, POST /api/merchants needs this value in the `X-Signup-Token` header. Unset = open signup.
@@ -114,6 +127,8 @@ export const mainnetProblems = (env: Env): string[] => {
       "DEMO_PAYER_SECRET: the test wallet is a testnet convenience and would let any visitor spend it; unset it and use TREASURY_ADMIN_SECRET",
     );
   if (env.WEBHOOK_SECRET === "dev-secret") problems.push("WEBHOOK_SECRET: still the development default");
+  if (env.WATCHTOWER_IN_PROCESS)
+    problems.push("WATCHTOWER_IN_PROCESS: the watchtower must run apart from the server, with its own key (npm run watchtower)");
   if (!env.SIGNUP_TOKEN) problems.push("SIGNUP_TOKEN: signup would be open to anyone; set a token");
   if (/testnet/i.test(env.STELLAR_RPC_URL)) problems.push("STELLAR_RPC_URL: points at a testnet RPC");
   return problems;

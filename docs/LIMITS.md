@@ -21,6 +21,11 @@
 
 **Testnet-demo-only**
 
+- **The watchtower runs inside the server in the demo.** `WATCHTOWER_IN_PROCESS=true` puts the second
+  attester's key next to the first so that one command gives a working demo; the protection it gives is real
+  only when it runs elsewhere (`npm run watchtower`). The service refuses this setting on mainnet. A treasury
+  a visitor deploys with `npm run treasury:deploy` has no watchtower appointed, and there the operator attests
+  alone, as before.
 - **The treasury address is derived first and deployed on request.** `npm run setup` derives the `C...` id the
   demo payer gets by deploying with salt `sha256("w-pay-treasury-v2")`. Deposits and events work against that
   address with nothing deployed (SAC balances are keyed by address). `npm run treasury:deploy` then deploys

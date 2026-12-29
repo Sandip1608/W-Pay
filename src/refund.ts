@@ -1,3 +1,4 @@
+import type { Attestation } from "./attest";
 import type { Book } from "./book";
 import { type Config, log } from "./config";
 import type { Db, RefundRow } from "./db";
@@ -24,7 +25,7 @@ export const invoiceRefundStroops = (rows: RefundRow[]): bigint =>
  * Sends queued refunds from the treasury back to the address that paid. Rows are created by the
  * poller inside the same transaction that records the deposit, so this module only submits.
  */
-export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book) => {
+export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatcher, book: Book, attestation: Attestation) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
   const inFlight = new Set<Promise<void>>();
 
@@ -43,8 +44,20 @@ export const createRefunder = (db: Db, config: Config, webhooks: WebhookDispatch
         return;
       }
     }
+    // A deposit that was never credited goes back only to the sender the watchtower noted: wait
+    // for that note, and leave the refund queued for the next start if it does not come.
+    if (!source && queued?.event_id) {
+      try {
+        await attestation.wait(depositReference(queued.event_id));
+      } catch (err) {
+        log("warn", "refund waits for the watchtower's note of the deposit", {
+          refundId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
     // Claim it first: a refund is submitted at most once unless it definitely failed.
-    if (!db.markRefundAttempted(refundId)) return;
     const row = db.getRefund(refundId);
     if (!row) return;
 

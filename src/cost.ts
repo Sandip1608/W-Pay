@@ -1,17 +1,19 @@
 /**
  * What it costs on chain to tell customers' payments apart, three ways. All amounts in stroops.
  *
- * The W-Pay figures are network fees actually charged on Stellar testnet on 2026-12-26 for this
+ * The W-Pay figures are network fees actually charged on Stellar testnet on 2026-12-29 for this
  * repository's treasury contract (see README, "What it costs"). They are spent, not locked. The
  * account figures follow from the network's base reserve, which is locked while the account exists.
  */
 export const MEASURED_FEES = {
+  /** The watchtower's note of a deposit: the second word the contract needs. Paid by the watchtower, once per deposit. */
+  depositNote: 602_469n,
   /** First deposit to an address: the contract writes the invoice's terms, the payer and the deposit. */
-  firstDepositRecord: 879_349n,
+  firstDepositRecord: 1_372_021n,
   /** Every later deposit to the same address. */
-  repeatDepositRecord: 171_623n,
+  repeatDepositRecord: 263_137n,
   /** One payout from the treasury. */
-  payout: 9_882n,
+  payout: 9_957n,
   /** A classic payment or account creation at the minimum base fee. */
   classicOperation: 100n,
 } as const;
@@ -63,9 +65,9 @@ export const compareCosts = ({ customers, depositsPerCustomer, baseReserve, trus
     {
       approach: "W-Pay (W... address per customer)",
       locked: 0n,
-      spent: n * (f.firstDepositRecord + (d - 1n) * f.repeatDepositRecord + f.payout),
+      spent: n * (f.firstDepositRecord + (d - 1n) * f.repeatDepositRecord + d * f.depositNote + f.payout),
       keysToGuard: 1,
-      note: "An address costs nothing until it is paid. Fees are for the contract's own record of each deposit.",
+      note: "An address costs nothing until it is paid. Fees are for the watchtower's note and the contract's own record of each deposit.",
     },
   ];
 };
@@ -77,6 +79,6 @@ export const compareCosts = ({ customers, depositsPerCustomer, baseReserve, trus
 export const breakEvenDeposits = (baseReserve: bigint, trustline: boolean): number => {
   const f = MEASURED_FEES;
   const reserve = baseReserve * (trustline ? 3n : 2n);
-  const afterFirst = reserve - f.firstDepositRecord - f.payout;
-  return afterFirst <= 0n ? 1 : Number(afterFirst / f.repeatDepositRecord) + 2;
+  const afterFirst = reserve - f.firstDepositRecord - f.depositNote - f.payout;
+  return afterFirst <= 0n ? 1 : Number(afterFirst / (f.repeatDepositRecord + f.depositNote)) + 2;
 };

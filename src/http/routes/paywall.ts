@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Request, Router } from "express";
 import type { InvoiceRow } from "../../db";
-import { encodeWAddress, fromStroops, toStroops } from "../../stellar";
+import { fromStroops, toStroops } from "../../stellar";
 import { createX402, PAYMENT_REQUIRED_HEADER, PAYMENT_RESPONSE_HEADER, PAYMENT_SIGNATURE_HEADER, X402Error } from "../../x402";
 import { type AppContext, hashKey } from "../context";
 import { ApiError } from "../errors";
@@ -15,7 +15,7 @@ import { ApiError } from "../errors";
  */
 export const paywallRoutes = (app: Router, ctx: AppContext): void => {
   const EXPLORER_TX = ctx.explorerTx;
-  const { config, db, poller, limit, assetCode, isExpired, paywallMerchant } = ctx;
+  const { config, db, poller, limit, assetCode, isExpired, paywallMerchant, termsOf, addressFor } = ctx;
 
   const PAYWALL_RESOURCE = "premium";
   const PAYWALL_HEADER = "X-Payment-Invoice";
@@ -188,7 +188,10 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
     // Each unpaid request allocates an address: cap how fast one client can ask for them.
     limit.check(req, res, "challenge");
     const id = crypto.randomUUID();
-    const muxedId = crypto.randomBytes(8).readBigUInt64BE() || 1n;
+    // The address commits to the paywall merchant's payout terms, like every other address.
+    const terms = termsOf(merchant, []);
+    const address = addressFor(terms) ?? addressFor(terms);
+    if (!address) throw new ApiError(500, "MUXED_ID_ALLOCATION_FAILED", "could not allocate an address");
     db.transaction(() => {
       db.insertInvoice({
         id,
@@ -196,8 +199,7 @@ export const paywallRoutes = (app: Router, ctx: AppContext): void => {
         order_ref: `402:${PAYWALL_RESOURCE}`,
         asset_contract_id: config.DEMO_ASSET_CONTRACT_ID,
         expected_amount: toStroops(config.PAYWALL_PRICE).toString(),
-        muxed_id: muxedId.toString(),
-        w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
+        ...address,
         webhook_url: null,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
       });

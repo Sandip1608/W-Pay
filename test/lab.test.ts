@@ -9,6 +9,9 @@ import { StellarError } from "../src/stellar";
 
 process.env.LOG_SILENT = "1";
 delete process.env.DEMO_PAYER_SECRET;
+// A local .env may run the watchtower inside the server; tests never do.
+delete process.env.WATCHTOWER_SECRET;
+delete process.env.WATCHTOWER_IN_PROCESS;
 delete process.env.TREASURY_ADMIN_SECRET;
 
 const contract = (): string => StrKey.encodeContract(crypto.randomBytes(32));

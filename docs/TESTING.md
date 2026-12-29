@@ -22,7 +22,7 @@ mainnet start-up checks, refund rules, payout splitting and rounding, and the po
 transitions, accumulation, replay dedup, expiry, refund queuing, look-alike token contracts, unknown ids and
 bare `C...` transfers.
 
-The 41 contract tests cover crediting (terms written once, a changed set of terms refused, the same deposit
+The 47 contract tests cover crediting (terms written once, a changed set of terms refused, the same deposit
 never counted twice, no credit beyond what the treasury holds), `settle` (recorded shares, remainder to the
 first recipient, never more than the invoice holds), `refund` (payers only, never more than they paid),
 `withdraw` limited to unallocated money, that only the operator or admin can call each, and what happens when
@@ -33,7 +33,11 @@ first; nothing owed twice after a payout or refund; records written before `earn
 dealt with the deposit, and no second return by an operator that comes back); and the guardian: only the
 admin sets one and only once, the admin alone can then no longer change the code, the code changes with both
 signatures on that exact hash, and an ML-DSA signature from another key, for another treasury, another
-purpose, another context or an approval number already used is refused. Those tests sign with real
+purpose, another context or an approval number already used is refused. And the two rules that take the
+operator's word away: an invoice opens only under the id its terms and salt hash to (other recipients, shares,
+order or salt are refused), and with a watchtower appointed a deposit is recorded or returned only as the
+watchtower noted it (another invoice, sender, asset or amount, or no note, is refused), while `withdraw` is
+the admin's alone. Those tests sign with real
 ML-DSA-65 keys and the test environment runs the network's own verification. Both suites run on
 every push in GitHub Actions (`.github/workflows/ci.yml`).
 

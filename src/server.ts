@@ -80,6 +80,29 @@ export const createApp = (config: Config) => {
   app.use(express.static(publicDir));
   app.use(errorHandler);
 
+  /** Starts the in-process watchtower if this treasury names its key; says so plainly if not. */
+  const startWatchtower = (): void => {
+    const watchtower = ctx.watchtower;
+    if (!watchtower) return;
+    void watchtower.appointed().then(
+      ({ ok, current }) => {
+        if (!ok) {
+          log("warn", "in-process watchtower not started: the treasury names another key", {
+            ours: watchtower.publicKey,
+            treasuryHas: current,
+          });
+          return;
+        }
+        log("warn", "watchtower running inside the server: fine for a demo, but keep it on another machine for real money", {
+          watchtower: watchtower.publicKey,
+        });
+        watchtower.start(config.POLL_INTERVAL_MS);
+      },
+      (err: unknown) =>
+        log("warn", "in-process watchtower could not read the treasury", { error: err instanceof Error ? err.message : String(err) }),
+    );
+  };
+
   let http: Server | undefined;
   return {
     app,
@@ -98,6 +121,7 @@ export const createApp = (config: Config) => {
           refunder.resumeQueued();
           refunder.startHoldTimer();
           ctx.keepalive.start();
+          startWatchtower();
           ctx.lab.start();
           ctx.book.startReporter(config.TAB_REPORT_SECONDS * 1000);
           poller.start();
@@ -110,6 +134,7 @@ export const createApp = (config: Config) => {
       await poller.stop();
       refunder.stopHoldTimer();
       await ctx.keepalive.stop();
+      await ctx.watchtower?.stop();
       await ctx.lab.stop();
       await ctx.book.stopReporter();
       await new Promise<void>((resolve) => (http ? http.close(() => resolve()) : resolve()));

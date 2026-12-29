@@ -20,7 +20,7 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
 
 1. **Create the operator account.** A new mainnet account that will deploy the treasury and sign its payouts
    and refunds. Fund it with about 30 XLM: uploading and deploying the contract cost 1.0 XLM in fees on
-   testnet (0.97 upload, 0.002 deploy), it then pays about 0.08 XLM per paid invoice and, on testnet, 16.9 XLM for the first 90-day extension that keeps
+   testnet (0.97 upload, 0.002 deploy), it then pays about 0.14 XLM per paid invoice (the watchtower's account pays another 0.06) and, on testnet, 31.5 XLM for the first 90-day extension that keeps
    the contract alive (another falls due about every 60 days) (see [COSTS.md](COSTS.md)). Mainnet fees can differ.
 2. **Build the contract.** `(cd contracts/treasury && cargo test && stellar contract build)`, with
    stellar-cli 30 or newer (the contract uses Protocol 30's ML-DSA check, and soroban-sdk 30 refuses older CLIs).
@@ -58,11 +58,17 @@ Set `STELLAR_NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
   default) recipients can collect what their invoices owe them and payers can take back the rest, each with
   their own key. The server sends heartbeats by itself, so this only opens after a long outage. The admin can
   change the period with `npx tsx scripts/treasury.ts reclaim-after <seconds>`.
-- **Run a watchtower, on another machine, with its own key.** It is what lets someone who pays after the
+- **Run a watchtower, on another machine, with its own key, and give the operator a key that is not the
+  admin's.** The contract records a deposit only when the watchtower's note and the operator's record agree,
+  so a stolen server key cannot redirect payments. That holds only while the two keys are apart, and while
+  the stolen key cannot appoint another watchtower, which is the admin's right. Never set
+  `WATCHTOWER_IN_PROCESS` (the service refuses to start with it on mainnet). Fund the watchtower's account:
+  it pays about 0.06 XLM per deposit. If it stops, payments are still received but are not recorded or paid
+  out until it is back. It is also what lets someone who pays after the
   service stopped get that payment back. Appoint the key with `npx tsx scripts/treasury.ts watchtower <G...>`,
   then `npm run watchtower`. It is trusted not to invent deposits; it can never reach money credited to an
   invoice.
-- **Budget for rent.** Keeping the contract alive cost 16.9 XLM for a 90-day extension on testnet, on top of
+- **Budget for rent.** Keeping the contract alive cost 31.5 XLM for a 90-day extension on testnet, on top of
   the per-invoice fees.
 - **The admin can upgrade the contract.** Today the admin and the operator are the same account. Before
   holding meaningful sums, move the admin role to a multisig account.

@@ -8,6 +8,9 @@ import { createApp } from "../src/server";
 
 process.env.LOG_SILENT = "1";
 delete process.env.TREASURY_ADMIN_SECRET;
+// A local .env may run the watchtower inside the server; tests never do.
+delete process.env.WATCHTOWER_SECRET;
+delete process.env.WATCHTOWER_IN_PROCESS;
 delete process.env.DEMO_PAYER_SECRET;
 
 // Signs up `count` merchants as the given forwarded client and returns the HTTP statuses.

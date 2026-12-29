@@ -12,11 +12,11 @@ test("an account per customer locks two reserves each, three with a trustline; t
   assert.equal(usdc[1]?.locked, 150_000_000_000n); // 15,000 XLM
 });
 
-test("W-Pay's cost is fees: one first record and a payout per customer, a cheaper record for each later deposit", () => {
+test("W-Pay's cost is fees: a note and a first record and a payout per customer, a note and a cheaper record for each later deposit", () => {
   const once = compareCosts({ customers: 100, depositsPerCustomer: 1, baseReserve: RESERVE, trustline: false })[2];
-  assert.equal(once?.spent, 100n * (MEASURED_FEES.firstDepositRecord + MEASURED_FEES.payout));
+  assert.equal(once?.spent, 100n * (MEASURED_FEES.depositNote + MEASURED_FEES.firstDepositRecord + MEASURED_FEES.payout));
   const five = compareCosts({ customers: 100, depositsPerCustomer: 5, baseReserve: RESERVE, trustline: false })[2];
-  assert.equal((five?.spent ?? 0n) - (once?.spent ?? 0n), 100n * 4n * MEASURED_FEES.repeatDepositRecord);
+  assert.equal((five?.spent ?? 0n) - (once?.spent ?? 0n), 100n * 4n * (MEASURED_FEES.repeatDepositRecord + MEASURED_FEES.depositNote));
 });
 
 test("break-even is the first deposit count at which W-Pay's fees pass the account's reserve", () => {

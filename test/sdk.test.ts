@@ -11,6 +11,9 @@ import { signBody } from "../src/webhook";
 process.env.LOG_SILENT = "1";
 // Independent of a developer's .env: no operator key, so nothing is ever submitted.
 delete process.env.TREASURY_ADMIN_SECRET;
+// A local .env may run the watchtower inside the server; tests never do.
+delete process.env.WATCHTOWER_SECRET;
+delete process.env.WATCHTOWER_IN_PROCESS;
 delete process.env.DEMO_PAYER_SECRET;
 
 describe("TypeScript SDK against a running server", () => {

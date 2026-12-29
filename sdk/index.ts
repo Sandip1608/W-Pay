@@ -7,7 +7,7 @@
  *   // send the customer to wpay.checkoutUrl(invoice), then wait for the signed webhook:
  *   if (verifyWebhook(process.env.WPAY_WEBHOOK_SECRET, rawBody, req.headers["x-signature-256"])) { ... }
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 export type InvoiceStatus = "PENDING" | "PARTIALLY_PAID" | "PAID" | "OVERPAID" | "EXPIRED";
 
@@ -289,6 +289,59 @@ const strkey = (version: number, payload: Uint8Array): string => {
 const VERSION_CONTRACT = 2 << 3; // C...
 const VERSION_MUXED_CONTRACT = 22 << 3; // W... (CAP-84)
 
+const VERSION_ACCOUNT = 6 << 3; // G...
+
+/** One recipient of an invoice's payouts: an address and its share in basis points (10 000 = all). */
+export interface PayoutShare {
+  to: string;
+  bps: number;
+}
+
+const u32 = (n: number): number[] => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+/** The payout terms as the treasury contract hashes them: the XDR of a `Vec<(Address, u32)>`. */
+const termsXdr = (terms: PayoutShare[]): Uint8Array => {
+  const out: number[] = [...u32(16), ...u32(1), ...u32(terms.length)]; // ScVal::Vec, present, length
+  for (const { to, bps } of terms) {
+    const raw = b32decode(to);
+    const key = raw.subarray(1, 33);
+    const version = raw[0];
+    if (raw.length !== 35 || (version !== VERSION_ACCOUNT && version !== VERSION_CONTRACT) || strkey(version, key) !== to) {
+      throw new WPayError(400, "INVALID_PAYOUT_ADDRESS", "a payout address must be a valid G... account or C... contract");
+    }
+    if (!Number.isInteger(bps) || bps <= 0 || bps > 10_000) throw new WPayError(400, "INVALID_TERMS", "a share is 1 to 10000 basis points");
+    out.push(...u32(16), ...u32(1), ...u32(2)); // the (address, share) pair: a two-element vec
+    // ScVal::Address, then an account (with its key type, Ed25519) or a contract
+    out.push(...u32(18), ...(version === VERSION_ACCOUNT ? [...u32(0), ...u32(0)] : u32(1)), ...key);
+    out.push(...u32(3), ...u32(bps)); // ScVal::U32
+  }
+  return Uint8Array.from(out);
+};
+
+/**
+ * The id inside a W... address, which the treasury contract requires to be the hash of who the
+ * address pays: the first eight bytes of SHA-256("w-pay invoice id v1", the terms as XDR, a
+ * 32-byte salt). Because of this the address itself names its recipients, and no server, W-Pay's
+ * included, can record a payment to it for anyone else.
+ */
+const boundId = (terms: PayoutShare[], salt: Uint8Array): bigint => {
+  if (salt.length !== 32) throw new WPayError(400, "INVALID_SALT", "a salt is 32 bytes");
+  return createHash("sha256").update("w-pay invoice id v1").update(termsXdr(terms)).update(salt).digest().readBigUInt64BE(0);
+};
+
+const contractOf = (treasuryContractId: string): Uint8Array => {
+  const raw = b32decode(treasuryContractId);
+  const contract = raw.subarray(1, 33);
+  if (raw.length !== 35 || raw[0] !== VERSION_CONTRACT || strkey(VERSION_CONTRACT, contract) !== treasuryContractId) {
+    throw new WPayError(400, "INVALID_CONTRACT_ID", "treasuryContractId must be a valid C... contract address");
+  }
+  return contract;
+};
+const wAddressOf = (contract: Uint8Array, id: bigint): string => {
+  const idBytes = Buffer.alloc(8);
+  idBytes.writeBigUInt64BE(id);
+  return strkey(VERSION_MUXED_CONTRACT, Uint8Array.from([...contract, ...idBytes]));
+};
+
 /**
  * The payment address for an order, computed here with no call to the W-Pay server: use it to
  * print invoices in bulk, or to keep issuing addresses while the server is unreachable. Register
@@ -297,19 +350,36 @@ const VERSION_MUXED_CONTRACT = 22 << 3; // W... (CAP-84)
  *
  * `treasuryContractId` is the server's treasury (`GET /api/config`); `addressKey` ("wak_...") is
  * shown once at signup. Keep it secret: it is what stops others from predicting your addresses.
+ * `terms` is who the address pays, in order: your account's `terms` (`GET /api/merchants/me`, also
+ * returned at signup) when the invoice has no splits. The address commits to them, so an address
+ * you derived yourself can only ever pay the recipients you put in.
  */
-export const deriveAddress = (input: { treasuryContractId: string; addressKey: string; orderRef: string }): { wAddress: string; muxedId: string } => {
-  const raw = b32decode(input.treasuryContractId);
-  const contract = raw.subarray(1, 33);
-  if (raw.length !== 35 || raw[0] !== VERSION_CONTRACT || strkey(VERSION_CONTRACT, contract) !== input.treasuryContractId) {
-    throw new WPayError(400, "INVALID_CONTRACT_ID", "treasuryContractId must be a valid C... contract address");
+export const deriveAddress = (input: {
+  treasuryContractId: string;
+  addressKey: string;
+  orderRef: string;
+  terms: PayoutShare[];
+}): { wAddress: string; muxedId: string } => {
+  const contract = contractOf(input.treasuryContractId);
+  const salt = createHmac("sha256", input.addressKey).update(`${input.treasuryContractId}\n${input.orderRef.trim()}`).digest();
+  const id = boundId(input.terms, salt);
+  return { wAddress: wAddressOf(contract, id), muxedId: id.toString() };
+};
+
+/**
+ * True when a W... address commits to exactly these recipients and shares. An invoice from the
+ * API carries `wAddress`, `terms` and `salt`: check them before you show the address to a
+ * customer, and you no longer have to trust the server about where that payment can go.
+ */
+export const addressPays = (input: { wAddress: string; terms: PayoutShare[]; salt: string }): boolean => {
+  if (!/^[0-9a-f]{64}$/i.test(input.salt)) return false;
+  const raw = b32decode(input.wAddress);
+  if (raw.length !== 43 || raw[0] !== VERSION_MUXED_CONTRACT) return false;
+  try {
+    return wAddressOf(raw.subarray(1, 33), boundId(input.terms, Buffer.from(input.salt, "hex"))) === input.wAddress;
+  } catch {
+    return false;
   }
-  const mac = createHmac("sha256", input.addressKey).update(`${input.treasuryContractId}\n${input.orderRef.trim()}`).digest();
-  let id = mac.readBigUInt64BE(0);
-  if (id === 0n) id = 1n;
-  const idBytes = Buffer.alloc(8);
-  idBytes.writeBigUInt64BE(id);
-  return { wAddress: strkey(VERSION_MUXED_CONTRACT, Uint8Array.from([...contract, ...idBytes])), muxedId: id.toString() };
 };
 
 /**

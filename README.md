@@ -31,7 +31,7 @@ treasury address, and starts the API, the dashboard and the hosted checkout page
 | **Run it** | `npm install && npm run demo` (Node 20+), or `docker compose up --build` after `npm run setup`. No keys or accounts to prepare. |
 | **Try the operator-gone lab** | Open `/lab` on a demo started with `DEMO_LAB=true`: a real treasury whose operator key was thrown away. Collect as the merchant, take back the overpayment as the payer, then run nine theft attempts and read the network's answer to each. |
 | **Check every claim, with no key** | `npm run verify:evidence` looks up every transaction and contract this repository cites on Stellar's public Horizon and RPC. `npm run verify:wasm` checks that the treasury on testnet runs the contract in this repository, byte for byte. |
-| **Tests** | `npm run check`: typecheck, lint and 111 service tests, no network needed. `(cd contracts/treasury && cargo test)`: 41 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
+| **Tests** | `npm run check`: typecheck, lint and 115 service tests, no network needed. `(cd contracts/treasury && cargo test)`: 47 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
 | **On chain** | Treasury [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [docs/EVIDENCE.md](docs/EVIDENCE.md) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the submission period; the first commit is dated 25 December 2026. |
 | **What is not real** | [docs/LIMITS.md](docs/LIMITS.md) says which parts are testnet conveniences and what is not built. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) says what is still trusted. |
@@ -47,31 +47,39 @@ marketplace simply holds the money: sellers and buyers have to trust that it sta
 | --- | --- | --- | --- |
 | Buyer must type something extra | Yes, the memo | No | **No** |
 | Payment stuck if they get it wrong | Yes | No | **No: the id is inside the address** |
-| Money locked per customer | None | 1 XLM reserve (1.5 with USDC) and a key to guard | **None; about $0.01 in fees per paid invoice** ([costs](docs/COSTS.md)) |
-| Who decides where a sale's money goes | The platform's server | The platform's server | **The contract: only that sale's recipients and its payer** |
+| Money locked per customer | None | 1 XLM reserve (1.5 with USDC) and a key to guard | **None; about $0.02 in fees per paid invoice** ([costs](docs/COSTS.md)) |
+| Who decides where a sale's money goes | The platform's server | The platform's server | **The address itself: its id is a hash of the recipients, checked by the contract** |
 | If the platform disappears | Money is stuck | Money is stuck | **Sellers collect and buyers reclaim with their own keys** |
 
 ## What W-Pay does about it
 
 1. **An address per order.** The marketplace calls one endpoint and gets a `W...` address, a hosted checkout
    page and a QR code. The payment says what it is for by where it was sent.
-2. **Each sale split by the contract.** The payout terms (seller, platform fee, up to six parties) are
-   written into the treasury contract with the first deposit and can never be changed. One transaction pays
-   everyone, or no one.
+2. **Each sale split by the contract, and fixed by the address.** The id inside a `W...` address is a hash of
+   the payout terms (seller, platform fee, up to six parties). The contract opens an invoice only under the
+   id its terms hash to, so the address a buyer pays already says who gets the money, and nobody who records
+   the payment later, W-Pay's own server included, can name anyone else. One transaction pays everyone, or
+   no one.
 3. **Mistakes refund themselves.** Overpayments, payments to expired or unknown invoices and payments in the
    wrong asset go back to the sender automatically.
-4. **The operator cannot take it.** The key the server holds can only send an invoice's money to that
-   invoice's recipients or back to the people who paid it. Money credited to an invoice cannot be withdrawn.
+4. **The operator cannot take it, even before it is recorded.** A payment to a `W...` address runs no
+   contract code, so somebody has to tell the contract about it. Two keys held apart do: a watchtower notes
+   what the token's public transfer event says (which address, from whom, how much), and the contract accepts
+   the server's record only if it says the same. The server's key alone cannot say a payment was for another
+   invoice or came from someone else, cannot return it to anyone but its sender, and cannot withdraw it. Once
+   recorded, the money goes only to that invoice's recipients or back to the people who paid it.
 5. **The operator can vanish.** After a set period of operator silence the contract lets sellers collect what
-   their invoices owe them and buyers take back the rest, each signing alone. A separate watchtower key
-   covers payments that arrive after the service stopped.
+   their invoices owe them and buyers take back the rest, each signing alone. The watchtower's notes cover
+   payments that arrive after the service stopped.
 
 ```mermaid
 flowchart LR
   P[Buyer's wallet] -- "transfer to W... address" --> T[(Treasury contract<br/>one C... address)]
   T -- "transfer event with to_muxed_id" --> R[Stellar RPC]
   R -- getEvents --> W[W-Pay server]
-  W -- "credit, settle, refund" --> T
+  R -- getEvents --> X[Watchtower<br/>its own key]
+  X -- "note: what the transfer event says" --> T
+  W -- "credit (must match the note), settle, refund" --> T
   W -- "signed webhook" --> M[Marketplace server]
   T -- "split payout" --> O[Seller, platform fee]
   T -. "collect / reclaim, if the operator is gone" .-> O2[Seller, buyer]
@@ -94,6 +102,28 @@ paid [`e088c9bb…91f3de59`](https://stellar.expert/explorer/testnet/tx/e088c9bb
 then with no operator: the merchant collected 10 XLM [`b2f34b9a…567eafdc`](https://stellar.expert/explorer/testnet/tx/b2f34b9ac42ee50e1f2bd6bc44d6fe5880d67c06bedd5be7acc3b3a6567eafdc) and the payer took back 2 XLM [`81ff3b3a…071e6bc4`](https://stellar.expert/explorer/testnet/tx/81ff3b3ac890f9b303e8b0b03ccc73e3d378db254c0c11c5a128fe11071e6bc4).
 The same two calls from a terminal, talking only to Stellar's RPC: `npm run collect` and `npm run reclaim`.
 
+### What a stolen server key can no longer do
+
+Run on the main testnet treasury on 29 December 2026. A payment of 0.2 XLM was sent to the address of an
+invoice that pays a merchant 100% ([`e5fba152…80abacf5`](https://stellar.expert/explorer/testnet/tx/e5fba1525aee1fb19cd194b140fe57d3da1f21903f264e324b8c7d2480abacf5)), and then, signing with the operator's key:
+
+| Attempt | The contract's answer |
+| --- | --- |
+| Record the payment before the watchtower has noted it | refused (`NotAttested`) |
+| Return it to a thief before the watchtower has noted it | refused (`NotAttested`) |
+| *The watchtower notes it* | [`934f28c8…7f63974c`](https://stellar.expert/explorer/testnet/tx/934f28c88169830c2d9b8f7e9eab3e64f093466315985b80914f35ef7f63974c) |
+| Record it for another invoice, one that pays the thief | refused (`NotAttested`) |
+| Record it for the right invoice, with the thief as recipient | refused (`IdNotBound`) |
+| Record it for the right invoice, with the thief as the sender, to refund it to them | refused (`NotAttested`) |
+| Record it as a larger amount | refused (`NotAttested`) |
+| Return it to the thief, or return more than was sent | refused (`NotAttested`) |
+| Record it truthfully, or return it to its sender | accepted; it was returned: [`5d8ab849…3372d0ce`](https://stellar.expert/explorer/testnet/tx/5d8ab849367349477998c21dd0f5ca36b3bb1b6dc34fd8f0d18344143372d0ce) |
+
+The refusals are simulations on the public RPC, as in the lab. What this does not cover: the operator and
+the watchtower lying together, an invoice id being only 64 bits (finding other terms with the same id takes
+about 2^64 hashes), and the demo itself, where both keys sit on one machine and the admin and operator are
+one key ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md), [docs/LIMITS.md](docs/LIMITS.md)).
+
 ### The last trusted key, behind a post-quantum signature
 
 Everything above is enforced by the contract's code, so the key that can replace that code is the one that
@@ -104,7 +134,7 @@ own ML-DSA verification, which Protocol 30 added (CAP-87). A stolen admin key, o
 signature, is then not enough to rewrite the rules.
 
 Run on testnet on 29 December 2026, on a trial treasury [`CCZMV3XE…45YLBD76`](https://stellar.expert/explorer/testnet/contract/CCZMV3XEKRPPKXE62DG3PMGME3XYOLG3F32JTWPAHZIRXIBG45YLBD76)
-running the same code as the main one: guardian set [`721e8b77…bfd8c3c3`](https://stellar.expert/explorer/testnet/tx/721e8b77c74269a658c6ea4865cb97bb3f1862d0c62e3fee599b6f65bfd8c3c3),
+running the code the main treasury had at the time: guardian set [`721e8b77…bfd8c3c3`](https://stellar.expert/explorer/testnet/tx/721e8b77c74269a658c6ea4865cb97bb3f1862d0c62e3fee599b6f65bfd8c3c3),
 code replaced with both signatures [`e278efc9…f750793f`](https://stellar.expert/explorer/testnet/tx/e278efc9bc3393f433c2e823e3f9d34ae83a08832c5abfe7d41ee7eff750793f) for 0.0035 XLM,
 guardian replaced with its own approval [`3df54adf…7de78fdb`](https://stellar.expert/explorer/testnet/tx/3df54adf551582cf506ad147fb9a4e199f2fd8cb9a898008328c4f037de78fdb).
 The admin's plain `upgrade`, a replayed approval, another ML-DSA key and an approval of different code were
@@ -156,27 +186,29 @@ contract's record of an invoice. `examples/quickstart.ts` is a runnable version 
 
 ## What it costs
 
-An address is free to create and costs nothing if it is never paid. When it is paid, the operator pays the
-network for the contract's record of the deposit. Measured on testnet, and in dollars at $0.115 per XLM
-(CoinGecko, 27 December 2026):
+An address is free to create and costs nothing if it is never paid. When it is paid, the watchtower pays the
+network for its note of the deposit and the operator for the contract's record of it. Measured on testnet on
+29 December 2026, and in dollars at $0.115 per XLM (CoinGecko, 27 December 2026):
 
 | Transaction | Fee | In dollars |
 | --- | --- | --- |
-| Record the first deposit to an address | 0.0879 XLM | about $0.010 |
-| Record each later deposit to the same address | 0.0172 XLM | about $0.002 |
+| The watchtower's note of a deposit | 0.0602 XLM | about $0.007 |
+| Record the first deposit to an address | 0.1372 XLM | about $0.016 |
+| Record each later deposit to the same address | 0.0263 XLM | about $0.003 |
 | Pay out | 0.0010 XLM | about $0.0001 |
-| Keep the contract alive, roughly every 60 days | 16.9 XLM | about $1.95 |
+| Keep the contract alive, roughly every 60 days | 31.5 XLM | about $3.62 |
 
-For 10,000 customers who each pay once that is about 889 XLM spent, against 10,000 XLM locked in reserves
-with an account per customer. The advantage ends at about 55 deposits per customer. Mainnet fees have not
-been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind each figure.
+For 10,000 customers who each pay once that is about 1,984 XLM spent, against 10,000 XLM locked in reserves
+with an account per customer. The advantage ends at about 11 deposits per customer. The second attester
+roughly doubled the cost per deposit; nothing has been done yet to make its note cheaper. Mainnet fees have
+not been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind each figure.
 
 ## On testnet
 
 | What | Value |
 | --- | --- |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
-| Treasury wasm hash | `1d5aab35a36a022cfebc4e0fcb33dbfb67aaa5fc7347de96db7028afe2e39853` |
+| Treasury wasm hash | `44610a9809a45ed33a1d5af93f29ad9ce6a2c29cb7301a8498fd4202cf664c71` |
 | One sale paid out to three parties (merchant 87.5 %, platform 2.5 %, seller 10 %) | [`083b20f5…e370e981`](https://stellar.expert/explorer/testnet/tx/083b20f5f0781e32ae385180c468ce9c760d2e1310cc7268e874c76ee370e981) |
 | Overpayment: the excess refunded to the payer | [`64b57ba9…489163cf`](https://stellar.expert/explorer/testnet/tx/64b57ba9712fa677c908ed30c83c97301e95de1fa487c26f05895e76489163cf) |
 

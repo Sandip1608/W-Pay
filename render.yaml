@@ -20,6 +20,12 @@ services:
         value: "true"
       - key: DEMO_LAB
         value: "true"
+      # The main testnet treasury has a watchtower appointed, and the contract records a deposit only
+      # after the watchtower has noted it. For the hosted demo the watchtower runs inside the server.
+      - key: WATCHTOWER_SECRET
+        sync: false # the S... key the treasury names as its watchtower
+      - key: WATCHTOWER_IN_PROCESS
+        value: "true"
       - key: AUTO_SETTLE
         value: "false"
       - key: RATE_LIMIT_PER_MINUTE

@@ -9,6 +9,9 @@ import { createApp } from "../src/server";
 
 process.env.LOG_SILENT = "1";
 delete process.env.TREASURY_ADMIN_SECRET;
+// A local .env may run the watchtower inside the server; tests never do.
+delete process.env.WATCHTOWER_SECRET;
+delete process.env.WATCHTOWER_IN_PROCESS;
 delete process.env.DEMO_PAYER_SECRET;
 delete process.env.USDC_CONTRACT_ID;
 delete process.env.DEMO_ASSET_CONTRACT_ID;
@@ -59,6 +62,8 @@ test("the service refuses to start on mainnet with demo settings", () => {
   refused({ WEBHOOK_SECRET: "dev-secret" }, /WEBHOOK_SECRET/);
   refused({ SIGNUP_TOKEN: "" }, /SIGNUP_TOKEN/);
   refused({ STELLAR_RPC_URL: "https://soroban-testnet.stellar.org" }, /testnet RPC/);
+  // The second attester must not live next to the first where real money is involved.
+  refused({ WATCHTOWER_IN_PROCESS: "true", WATCHTOWER_SECRET: Keypair.random().secret() }, /WATCHTOWER_IN_PROCESS/);
   // The same settings are fine on testnet.
   assert.doesNotThrow(() => loadConfig({ TREASURY_CONTRACT_ID: TREASURY, DEMO_PAYER_SECRET: Keypair.random().secret() }));
 });

@@ -2,23 +2,28 @@
 //! where that money may go.
 //!
 //! A token transfer to a W... address credits the base C... address and runs no contract code, so
-//! the contract cannot see deposits by itself. The operator therefore *attests* each deposit with
-//! `credit`, naming the invoice id, the payer and the payout terms. From that moment the contract
-//! enforces, for that money:
+//! the contract cannot see deposits by itself. Two keys held apart therefore *attest* each deposit:
+//! the watchtower notes what the token's public transfer event says (invoice id, sender, amount),
+//! and the operator's `credit` is accepted only if it says the same. Neither can decide who an
+//! invoice pays: an invoice id is a hash of its payout terms, so the W... address a buyer pays
+//! already fixes the recipients and their shares. From the credit on the contract enforces, for
+//! that money:
 //!
 //!   * it can be paid out only to the recipients, and in the shares, recorded for that invoice
 //!     (terms are written once, by the first credit, and can never be changed);
 //!   * or refunded only to an address recorded as having paid that invoice, and never more than
 //!     that address paid;
-//!   * and nothing else: `withdraw` reaches only money that is not credited to any invoice.
+//!   * and nothing else. Money not credited to any invoice goes back only to the sender the
+//!     watchtower noted (`give_back`); `withdraw` is the admin's alone.
 //!
 //! And if the operator goes silent, payers are not stuck: once no operator call has been seen for
 //! `reclaim_after` seconds, anyone who paid an invoice can take back, by themselves, what they paid
 //! and the invoice still holds (`reclaim`). An operator that is alive closes that door again just by
 //! working, so it cannot be used against a merchant who is being paid normally.
 //!
-//! What stays trusted: the operator's attestation of *which* deposit belongs to which invoice
-//! (anyone can check it against the token's transfer events, which carry `to_muxed_id`), and the
+//! What stays trusted: the operator and the watchtower not lying *together* about a deposit
+//! (anyone can check both against the token's transfer events, which carry `to_muxed_id`); a
+//! treasury with no watchtower appointed, where the operator attests alone; and the
 //! admin's `upgrade`, which can replace this code. The admin can put that last power behind a
 //! second, post-quantum key (the *guardian*, ML-DSA-65, verified by the network since Protocol 30,
 //! CAP-87): from then on the code changes only with the admin's signature *and* the guardian's.
@@ -43,6 +48,8 @@ const GUARDIAN_CONTEXT: &[u8] = b"w-pay treasury guardian v1";
 /// What a guardian signature approves: new code, or a new guardian.
 const APPROVE_UPGRADE: u8 = 1;
 const APPROVE_GUARDIAN: u8 = 2;
+/// Domain tag of the hash that turns payout terms into an invoice id.
+const ID_DOMAIN: &[u8] = b"w-pay invoice id v1";
 
 #[contracttype]
 enum DataKey {
@@ -135,6 +142,11 @@ pub enum Error {
     GuardianRequired = 12,
     /// No guardian is set, or the key presented is not the guardian's.
     NotGuardian = 13,
+    /// The watchtower has not noted this deposit, or noted it differently: another invoice,
+    /// sender, asset or amount.
+    NotAttested = 14,
+    /// The invoice id is not the hash of these payout terms and this salt.
+    IdNotBound = 15,
 }
 
 #[contractevent]
@@ -197,6 +209,37 @@ fn guardian_message(env: &Env, nonce: u64, action: u8, subject: &BytesN<32>) -> 
     message.push_back(action);
     message.extend_from_array(&subject.to_array());
     message
+}
+
+/// The invoice id that payout terms and a salt make: the first eight bytes, big-endian, of
+/// SHA-256(domain ‖ the terms as XDR ‖ salt). A W... address therefore names its recipients, and
+/// nobody who records a deposit to it can name others.
+fn bound_id(env: &Env, recipients: &Vec<(Address, u32)>, salt: &BytesN<32>) -> u64 {
+    let mut bytes = Bytes::from_slice(env, ID_DOMAIN);
+    bytes.append(&recipients.clone().to_xdr(env));
+    bytes.extend_from_array(&salt.to_array());
+    let digest = env.crypto().sha256(&bytes).to_array();
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first)
+}
+
+fn watchtower_of(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Watchtower)
+}
+
+/// With a watchtower appointed, the operator's word about a deposit counts only if the watchtower
+/// noted the same deposit. Returns the note, or `None` when no watchtower is appointed.
+fn attested(env: &Env, reference: &BytesN<32>) -> Option<Note> {
+    watchtower_of(env)?;
+    let note: Option<Note> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Note(reference.clone()));
+    match note {
+        Some(note) => Some(note),
+        None => panic_with_error!(env, Error::NotAttested),
+    }
 }
 
 fn guardian_nonce_of(env: &Env) -> u64 {
@@ -378,6 +421,17 @@ fn pay_out(env: &Env, id: u64, amount: i128, mut invoice: Invoice) {
     Settled { id, amount }.publish(env);
 }
 
+/// Sends `amount` of money that is not credited to any invoice to `to`.
+fn move_unallocated(env: &Env, token: &Address, to: &Address, amount: i128) {
+    if amount <= 0 {
+        panic_with_error!(env, Error::InvalidAmount);
+    }
+    if held(env, token) - allocated_of(env, token) < amount {
+        panic_with_error!(env, Error::InsufficientUnallocated);
+    }
+    token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+}
+
 fn check_terms(env: &Env, recipients: &Vec<(Address, u32)>) {
     let mut total: u32 = 0;
     for (_, bps) in recipients.iter() {
@@ -456,6 +510,7 @@ impl Treasury {
         amount: i128,
         reference: BytesN<32>,
         earned: i128,
+        salt: BytesN<32>,
     ) -> bool {
         Self::operator(env.clone()).require_auth();
         touch(&env);
@@ -469,6 +524,11 @@ impl Treasury {
         if env.storage().persistent().has(&seen) {
             return false;
         }
+        if let Some(note) = attested(&env, &reference) {
+            if note.id != id || note.token != token || note.from != from || note.amount != amount {
+                panic_with_error!(&env, Error::NotAttested);
+            }
+        }
 
         let mut invoice = match Self::invoice(env.clone(), id) {
             Some(existing) => {
@@ -479,6 +539,9 @@ impl Treasury {
             }
             None => {
                 check_terms(&env, &recipients);
+                if bound_id(&env, &recipients, &salt) != id {
+                    panic_with_error!(&env, Error::IdNotBound);
+                }
                 Invoice {
                     token: token.clone(),
                     recipients,
@@ -645,7 +708,14 @@ impl Treasury {
     }
 
     pub fn watchtower(env: Env) -> Option<Address> {
-        env.storage().instance().get(&DataKey::Watchtower)
+        watchtower_of(&env)
+    }
+
+    /// The invoice id these payout terms and this salt make, so anyone can check that a W...
+    /// address pays who it is said to pay.
+    pub fn id_for(env: Env, recipients: Vec<(Address, u32)>, salt: BytesN<32>) -> u64 {
+        check_terms(&env, &recipients);
+        bound_id(&env, &recipients, &salt)
     }
 
     /// Admin-only: appoint the watchtower, a key held apart from the operator.
@@ -656,10 +726,11 @@ impl Treasury {
             .set(&DataKey::Watchtower, &watchtower);
     }
 
-    /// The watchtower notes a deposit that arrived for invoice `id` and that the operator has
-    /// not recorded. A note moves nothing and means nothing while the operator works: it only
-    /// lets `from` take the deposit back (`reclaim_noted`) if the operator stays silent for the
-    /// reclaim period. Returns `false` if the deposit is already recorded or noted.
+    /// The watchtower notes a deposit as the token's transfer event shows it: the invoice id it
+    /// was sent to (0 for none), the asset, the sender and the amount. A note moves nothing. It is
+    /// the second word the operator's `credit` and `give_back` need, and it lets `from` take the
+    /// deposit back (`reclaim_noted`) if the operator stays silent for the reclaim period.
+    /// Returns `false` if the deposit is already recorded or noted.
     pub fn note(
         env: Env,
         id: u64,
@@ -749,31 +820,33 @@ impl Treasury {
     }
 
     /// Operator returns a deposit that was never credited to an invoice (unknown id, wrong
-    /// asset, arrived after expiry) to its sender, and marks it as dealt with so that a
-    /// watchtower note for the same deposit can never pay it a second time.
+    /// asset, arrived after expiry) to its sender, and marks it as dealt with so that it can
+    /// never be paid a second time. With a watchtower appointed, "its sender" is not the
+    /// operator's word: the money goes only to the address the watchtower noted, in the asset
+    /// and up to the amount it noted.
     pub fn give_back(env: Env, token: Address, to: Address, amount: i128, reference: BytesN<32>) {
-        let seen = DataKey::Seen(reference);
+        Self::operator(env.clone()).require_auth();
+        touch(&env);
+        let seen = DataKey::Seen(reference.clone());
         // Already credited, returned, or taken back by its sender through a note: never twice.
         if env.storage().persistent().has(&seen) {
             panic_with_error!(&env, Error::AlreadyHandled);
         }
-        Self::withdraw(env.clone(), token, to, amount);
+        if let Some(note) = attested(&env, &reference) {
+            if note.token != token || note.from != to || amount > note.amount {
+                panic_with_error!(&env, Error::NotAttested);
+            }
+        }
+        move_unallocated(&env, &token, &to, amount);
         env.storage().persistent().set(&seen, &true);
         keep(&env, &seen);
     }
 
-    /// Operator moves money that is NOT credited to any invoice: deposits to an unknown id, in
-    /// the wrong asset or after expiry are returned this way. Credited money is out of reach.
+    /// The admin moves money that is NOT credited to any invoice. The operator cannot: a deposit
+    /// it has not recorded yet is exactly such money. Credited money is out of anyone's reach.
     pub fn withdraw(env: Env, token: Address, to: Address, amount: i128) {
-        Self::operator(env.clone()).require_auth();
-        touch(&env);
-        if amount <= 0 {
-            panic_with_error!(&env, Error::InvalidAmount);
-        }
-        if held(&env, &token) - allocated_of(&env, &token) < amount {
-            panic_with_error!(&env, Error::InsufficientUnallocated);
-        }
-        token::Client::new(&env, &token).transfer(&env.current_contract_address(), &to, &amount);
+        Self::admin(env.clone()).require_auth();
+        move_unallocated(&env, &token, &to, amount);
     }
 
     /// SHA-256 of the guardian's ML-DSA-65 public key, if a guardian is set.

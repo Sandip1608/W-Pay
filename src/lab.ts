@@ -4,6 +4,7 @@ import { type AttackResult, runAttacks } from "./attacks";
 import { type Config, log } from "./config";
 import { networkName } from "./network";
 import {
+  boundMuxedId,
   depositReference,
   encodeWAddress,
   type NetworkParams,
@@ -324,7 +325,10 @@ export const stellarLabChain = (config: Config): LabChain => {
     );
 
     // The customer pays 12 for an invoice of 10: the merchant has earned 10, the other 2 is the payer's.
-    const muxedId = BigInt(crypto.randomInt(1, 2 ** 31)).toString();
+    // The id inside the address is the hash of the invoice's terms: everything to the merchant.
+    const terms = [{ to: merchant.publicKey(), bps: 10_000, label: "merchant" }];
+    const salt = crypto.randomBytes(32);
+    const muxedId = boundMuxedId(terms, salt).toString();
     const wAddress = encodeWAddress(treasury, BigInt(muxedId));
     const paid = toStroops(PAID_AMOUNT);
     const earned = toStroops(INVOICE_AMOUNT);
@@ -341,7 +345,8 @@ export const stellarLabChain = (config: Config): LabChain => {
       ...ops,
       muxedId,
       assetContractId: token,
-      terms: [{ to: merchant.publicKey(), bps: 10_000, label: "merchant" }],
+      terms,
+      salt,
       from: payer.publicKey(),
       stroops: paid,
       reference: depositReference(transferEventId(landed.ledger, landed.applicationOrder)),

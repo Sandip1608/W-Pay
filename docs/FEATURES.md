@@ -162,16 +162,19 @@ claim enforced on-chain, exactly like a prepaid balance at any API provider.
 
 ### 5. The contract, not the server, decides where an invoice's money can go
 
-A payment to a `W...` address runs no contract code, so the contract cannot see deposits by itself. The
-service reports each one (`credit`), and from that moment the money is locked to that invoice under rules
-the operator's key cannot break:
+A payment to a `W...` address runs no contract code, so the contract cannot see deposits by itself. Two keys
+held apart tell it: the watchtower notes what the token's public transfer event says (`note`), and the
+service's own report (`credit`) is accepted only if it says the same. From that moment the money is locked
+to that invoice under rules the operator's key cannot break:
 
 | Rule in the contract | What it stops |
 | --- | --- |
+| An invoice opens only under the id that its recipients, shares and a salt hash to, and that id is inside the address the customer paid | Recording a payment for recipients of the server's choosing |
+| With a watchtower appointed, `credit` and `give_back` need its note of the same deposit: same invoice id, asset, sender, amount | Saying a payment was for another invoice or from another sender, or "returning" it to someone who did not send it |
 | The first credit writes the invoice's recipients and shares; later credits must repeat them exactly | Redirecting a payout after the customer has paid |
 | `settle(invoice, amount)` takes no recipients: it pays the recorded ones by their recorded shares | Paying an invoice's money to anyone else |
 | `refund(invoice, to, amount)` pays only an address recorded as a payer, up to what it paid | "Refunding" to an address of the operator's choosing |
-| `withdraw` can move only money that is not credited to any invoice | Sweeping customers' money out of the treasury |
+| `withdraw` can move only money that is not credited to any invoice, and only the admin can call it | Sweeping customers' money out of the treasury, recorded or not yet recorded |
 | Each deposit can be credited once, and only while the treasury really holds that much unallocated | Inventing credits, or counting a deposit twice |
 
 Anyone can read an invoice's record (`GET /api/public/invoices/:id/onchain`, or the contract's `invoice(id)`):
@@ -183,8 +186,10 @@ changed payout terms (`#3`).
 | After the operator has been silent for `reclaim_after` seconds, recipients `collect` what the invoice owes them and payers `reclaim` the rest, each with their own key | Anyone's money being stuck if the service disappears (see 9 below) |
 | A deposit the operator dealt with (`credit`, `give_back`) or its sender took back can never be paid again | Paying the same deposit twice |
 
-What this does not remove: the service is still the one that says which deposit belongs to which invoice, and
-the terms are written at the first credit, not when the invoice is created. The admin key can still upgrade
+What this does not remove: the operator and the watchtower together can still misattribute a deposit, which is
+why they belong on different machines (in the demo they are not); a treasury with no watchtower appointed
+relies on the operator alone; and an id is 64 bits, strong against a stolen key and not against an attacker
+who can afford about 2^64 hashes. The admin key can still upgrade
 the contract's code, unless a guardian is set: then an upgrade also needs a post-quantum (ML-DSA-65)
 signature that the network verifies ([Threat model](THREAT-MODEL.md)). A prepaid tab's spent/unspent split is decided by the service's database; the contract
 only guarantees that the unspent part can go back to nobody but the funder.
@@ -223,12 +228,13 @@ the moment a subscription lapses: check `active` when the subscriber next asks f
 
 ### 8. Addresses the merchant works out alone
 
-The id inside a `W...` address is 64 bits the merchant may choose. W-Pay lets a merchant compute it from its
-own order reference and a secret address key, with no call to the server:
+The id inside a `W...` address is 64 bits: the hash of who the address pays and a salt. W-Pay lets a merchant
+compute it from its own order reference and a secret address key, with no call to the server:
 
 ```ts
 import { deriveAddress } from "./sdk";
-const { wAddress } = deriveAddress({ treasuryContractId, addressKey: process.env.WPAY_ADDRESS_KEY, orderRef: "INV-2027-0042" });
+// `terms` is who your addresses pay: your account's `terms` from signup or GET /api/merchants/me
+const { wAddress } = deriveAddress({ treasuryContractId, addressKey: process.env.WPAY_ADDRESS_KEY, orderRef: "INV-2027-0042", terms });
 // print it on the invoice now; tell W-Pay later:
 await wpay.createInvoice({ orderRef: "INV-2027-0042", asset: "USDC", expectedAmount: "120", derived: true });
 ```
@@ -236,7 +242,9 @@ await wpay.createInvoice({ orderRef: "INV-2027-0042", asset: "USDC", expectedAmo
 - A billing run can stamp ten thousand invoices with their own addresses from a spreadsheet, offline, at no
   cost: an address costs nothing until it is paid.
 - The merchant keeps issuing addresses while W-Pay is unreachable.
-- The server derives the same id from the same key (`src/derive.ts`), so it never trusts an id it is sent.
+- The id is the hash of the payout terms and a salt made from the key and the reference, so an address you
+  derived yourself can only ever pay the recipients you put in, whatever the server later says.
+- The server derives the same id from the same key and terms (`src/derive.ts`), so it never trusts an id it is sent.
   Without the key nobody can predict a merchant's addresses or register one that is not theirs.
 - The SDK does this with no Stellar library. Its own address encoding is tested against the Stellar SDK
   (`test/derive.test.ts`).

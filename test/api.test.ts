@@ -12,6 +12,9 @@ process.env.LOG_SILENT = "1";
 // The HTTP layer only: the app is served without starting the poller, so no network is needed.
 // A developer's .env must not change what these tests see: no operator key, so nothing is ever submitted.
 delete process.env.TREASURY_ADMIN_SECRET;
+// A local .env may run the watchtower inside the server; tests never do.
+delete process.env.WATCHTOWER_SECRET;
+delete process.env.WATCHTOWER_IN_PROCESS;
 delete process.env.DEMO_PAYER_SECRET;
 const TREASURY = StrKey.encodeContract(crypto.randomBytes(32));
 const USDC = StrKey.encodeContract(crypto.randomBytes(32));
@@ -402,12 +405,22 @@ test("subscriptions: a permanent address with a price per period, kept apart fro
 
 test("derived addresses: the merchant computes the address offline and the server arrives at the same one", async () => {
   const signupBody = { name: "Bulk Invoicer", payoutAddress: Keypair.random().publicKey() };
-  const m = (await call("POST", "/api/merchants", signupBody)).json as { apiKey: string; addressKey: string };
+  const m = (await call("POST", "/api/merchants", signupBody)).json as {
+    apiKey: string;
+    addressKey: string;
+    terms: { to: string; bps: number }[];
+  };
   assert.match(m.addressKey, /^wak_[A-Za-z0-9_-]{43}$/);
+  // Who this merchant's addresses pay, for deriving them offline.
+  assert.equal(m.terms[0]?.to, signupBody.payoutAddress);
+  assert.equal(
+    m.terms.reduce((sum, t) => sum + t.bps, 0),
+    10_000,
+  );
   assert.equal((await call("GET", "/api/merchants/me", undefined, m.apiKey)).json.addressKey, undefined);
 
   // Computed before the server has heard of the order.
-  const offline = deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "INV-2027-0042" });
+  const offline = deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "INV-2027-0042", terms: m.terms });
   const inv = await call(
     "POST",
     "/api/invoices",
@@ -445,7 +458,7 @@ test("derived addresses: the merchant computes the address offline and the serve
   const dep = await call("POST", "/api/deposit-addresses", { customerRef: "user-9001", asset: "USDC", derived: true }, m.apiKey);
   assert.equal(
     dep.json.wAddress,
-    deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "user-9001" }).wAddress,
+    deriveAddress({ treasuryContractId: TREASURY, addressKey: m.addressKey, orderRef: "user-9001", terms: m.terms }).wAddress,
   );
 });
 

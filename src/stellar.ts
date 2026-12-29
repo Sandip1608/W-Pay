@@ -244,13 +244,32 @@ export interface PayoutTerm {
 const u64 = (id: bigint | string): xdr.ScVal => nativeToScVal(BigInt(id), { type: "u64" });
 const i128 = (stroops: bigint): xdr.ScVal => nativeToScVal(stroops, { type: "i128" });
 // Vec<(Address, u32)>: a tuple is a two-element vec.
-const termsScVal = (terms: PayoutTerm[]): xdr.ScVal =>
+const termsScVal = (terms: Pick<PayoutTerm, "to" | "bps">[]): xdr.ScVal =>
   xdr.ScVal.scvVec(terms.map((t) => xdr.ScVal.scvVec([new Address(t.to).toScVal(), nativeToScVal(t.bps, { type: "u32" })])));
 
 /**
+ * The invoice id that payout terms and a 32-byte salt make, exactly as the treasury contract
+ * computes it: the first eight bytes of SHA-256("w-pay invoice id v1" ‖ the terms as XDR ‖ salt).
+ * The contract refuses to open an invoice under any other id, so a W... address fixes who it pays:
+ * nobody who later records a deposit to it, this server included, can name other recipients.
+ */
+export const boundMuxedId = (terms: Pick<PayoutTerm, "to" | "bps">[], salt: Buffer): bigint => {
+  if (salt.length !== 32) throw new StellarError("INVALID_SALT", "an invoice salt is 32 bytes");
+  return crypto
+    .createHash("sha256")
+    .update("w-pay invoice id v1")
+    .update(termsScVal(terms).toXDR())
+    .update(salt)
+    .digest()
+    .readBigUInt64BE(0);
+};
+
+/**
  * Treasury `credit`: attests that `from` deposited `stroops` for invoice `muxedId`, and on the
- * first credit of an invoice writes its payout terms. `reference` (32 bytes) identifies the
- * deposit; the contract ignores a reference it has already credited, so this is safe to retry.
+ * first credit of an invoice writes its payout terms, which must hash (with `salt`) to that id.
+ * With a watchtower appointed the contract accepts it only if the watchtower noted the same
+ * deposit. `reference` (32 bytes) identifies the deposit; the contract ignores a reference it has
+ * already credited, so this is safe to retry.
  */
 export const submitTreasuryCredit = async (
   p: TreasuryParams & {
@@ -262,6 +281,8 @@ export const submitTreasuryCredit = async (
     reference: Buffer;
     /** Total owed to the recipients out of this invoice's money so far, already paid out or not. */
     earned: bigint;
+    /** The salt the invoice's id was made from (`boundMuxedId`). */
+    salt: Buffer;
   },
 ): Promise<TxResult> => {
   for (const t of p.terms) {
@@ -280,8 +301,9 @@ export const submitTreasuryCredit = async (
       i128(p.stroops),
       xdr.ScVal.scvBytes(p.reference),
       i128(p.earned < 0n ? 0n : p.earned),
+      xdr.ScVal.scvBytes(p.salt),
     ),
-    "treasury credit (is the treasury upgraded to the version with on-chain terms, and is this key its operator?)",
+    "treasury credit (is this key the treasury's operator, has the watchtower noted the deposit, and is the id the hash of these terms?)",
   );
 };
 

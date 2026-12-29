@@ -1,18 +1,20 @@
 import crypto from "node:crypto";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { Request } from "express";
+import { createAttestation } from "../attest";
 import { createBook } from "../book";
 import { type Config, log } from "../config";
 import { type EventRow, type InvoiceKind, type InvoiceRow, type MerchantRow, openDb, type RefundRow, type SettlementRow } from "../db";
-import { derivedMuxedId } from "../derive";
+import { derivedSalt } from "../derive";
 import { createKeepalive } from "../keepalive";
 import { createLab } from "../lab";
 import { explorerTxBase, networkName } from "../network";
 import { createPoller } from "../poller";
 import { createRateProvider, type FiatCurrency, fiatToStroops, RateError } from "../rates";
 import { createRefunder, invoiceRefundStroops } from "../refund";
-import { createSettler, parseSplits, type Split, settledStroops } from "../settlement";
-import { encodeWAddress, fromStroops } from "../stellar";
+import { createSettler, parseSplits, payoutTerms, type Split, settledStroops } from "../settlement";
+import { boundMuxedId, encodeWAddress, fromStroops, type PayoutTerm } from "../stellar";
+import { createWatchtower } from "../watchtower";
 import { createWebhookDispatcher } from "../webhook";
 import { ApiError } from "./errors";
 import { createRateLimit } from "./rate-limit";
@@ -29,9 +31,10 @@ export const createContext = (config: Config) => {
   const network = networkName(config.STELLAR_NETWORK_PASSPHRASE);
   const db = openDb(config.DB_PATH);
   const webhooks = createWebhookDispatcher(db, config.WEBHOOK_SECRET);
-  const book = createBook(db, config);
+  const attestation = createAttestation(config);
+  const book = createBook(db, config, attestation);
   const settler = createSettler(db, config, webhooks, book);
-  const refunder = createRefunder(db, config, webhooks, book);
+  const refunder = createRefunder(db, config, webhooks, book, attestation);
   const keepalive = createKeepalive(config);
   const lab = createLab(config, db);
   const poller = createPoller(db, config, webhooks, {
@@ -49,6 +52,20 @@ export const createContext = (config: Config) => {
     { code: "XLM", contractId: config.DEMO_ASSET_CONTRACT_ID },
     ...(config.USDC_CONTRACT_ID ? [{ code: "USDC", contractId: config.USDC_CONTRACT_ID }] : []),
   ];
+  // Demo convenience only (see WATCHTOWER_IN_PROCESS): the second attester living next to the first.
+  const watchtower =
+    config.WATCHTOWER_IN_PROCESS && config.WATCHTOWER_SECRET
+      ? createWatchtower({
+          rpcUrl: config.STELLAR_RPC_URL,
+          networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
+          treasuryContractId: config.TREASURY_CONTRACT_ID,
+          watchtowerSecret: config.WATCHTOWER_SECRET,
+          tokens: assets.map((a) => a.contractId),
+          // Deposits older than this were dealt with, or are noted by `npm run watchtower`.
+          backLedgers: 120,
+          say: (message) => log("info", `watchtower: ${message}`),
+        })
+      : undefined;
   const assetCode = (contractId: string): string =>
     assets.find((a) => a.contractId === contractId)?.code ?? `${contractId.slice(0, 4)}…${contractId.slice(-4)}`;
 
@@ -84,6 +101,10 @@ export const createContext = (config: Config) => {
     expiresAt: row.expires_at,
     expired: isExpired(row),
     splits: parseSplits(row.splits),
+    // Who this address pays, and the salt that with those terms hashes to `muxedId`: anyone can
+    // check that the address commits to these recipients (sdk: `addressPays`).
+    terms: row.terms ? (JSON.parse(row.terms) as PayoutTerm[]) : null,
+    salt: row.salt,
     muxedId: row.muxed_id, // uint64 as a decimal string (exceeds JS safe integers)
     wAddress: row.w_address,
     checkoutPath: `/pay/${row.id}`,
@@ -134,7 +155,40 @@ export const createContext = (config: Config) => {
     return dto;
   };
 
-  const toMerchantDto = (m: MerchantRow) => ({ id: m.id, name: m.name, payoutAddress: m.payout_address, createdAt: m.created_at });
+  /** Who an address of this merchant pays: the merchant, the platform fee if there is one, and the splits. */
+  const termsOf = (merchant: MerchantRow, splits: Split[]): PayoutTerm[] =>
+    payoutTerms(
+      merchant.payout_address,
+      splits,
+      config.PLATFORM_FEE_ADDRESS ? { to: config.PLATFORM_FEE_ADDRESS, bps: config.PLATFORM_FEE_BPS } : undefined,
+    );
+
+  /**
+   * A W... address for these terms. Its id is the hash of the terms and a salt, which is what the
+   * treasury contract checks before it opens the invoice: the address itself fixes who gets paid.
+   * Returns undefined when the hash comes out as 0, which is not used as an id; a random salt is
+   * then simply drawn again.
+   */
+  const addressFor = (terms: PayoutTerm[], salt: Buffer = crypto.randomBytes(32)) => {
+    const muxedId = boundMuxedId(terms, salt);
+    if (muxedId === 0n) return undefined;
+    return {
+      muxed_id: muxedId.toString(),
+      w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
+      terms: JSON.stringify(terms),
+      salt: salt.toString("hex"),
+    };
+  };
+
+  const toMerchantDto = (m: MerchantRow) => ({
+    id: m.id,
+    name: m.name,
+    payoutAddress: m.payout_address,
+    // What an address of this merchant pays when the invoice names no splits: pass it to the
+    // SDK's `deriveAddress` to make addresses offline.
+    terms: termsOf(m, []).map(({ to, bps }) => ({ to, bps })),
+    createdAt: m.created_at,
+  });
 
   /** Merchant behind `Authorization: Bearer <api key>` (or `X-API-Key`). */
   const auth = (req: Request): MerchantRow => {
@@ -213,17 +267,24 @@ export const createContext = (config: Config) => {
     }
 
     const id = crypto.randomUUID();
-    let derivedId: bigint | undefined;
+    const merchant = db.getMerchant(merchantId);
+    if (!merchant) throw new ApiError(404, "MERCHANT_NOT_FOUND", "merchant not found");
+    // Fixed now and never changed: the id inside the address is the hash of these terms.
+    const terms = termsOf(merchant, p.splits ?? []);
+    let fixedSalt: Buffer | undefined;
     if (p.derived) {
-      const key = db.getMerchant(merchantId)?.address_key;
-      if (!key)
+      if (!merchant.address_key)
         throw new ApiError(409, "NO_ADDRESS_KEY", "this merchant account predates derived addresses: sign up again to get an address key");
-      derivedId = derivedMuxedId(key, config.TREASURY_CONTRACT_ID, p.orderRef);
+      fixedSalt = derivedSalt(merchant.address_key, config.TREASURY_CONTRACT_ID, p.orderRef);
     }
-    // Random non-zero uint64: unguessable, and collisions are caught by the UNIQUE constraint.
+    const derivedId = fixedSalt ? boundMuxedId(terms, fixedSalt) : undefined;
+    // A random salt makes the id unguessable; collisions are caught by the UNIQUE constraint.
     for (let attempt = 0; attempt < 5; attempt++) {
-      const muxedId = derivedId ?? crypto.randomBytes(8).readBigUInt64BE();
-      if (muxedId === 0n) continue;
+      const address = addressFor(terms, fixedSalt);
+      if (!address) {
+        if (fixedSalt) throw new ApiError(409, "ADDRESS_UNAVAILABLE", "this reference derives an unusable address: use a new reference");
+        continue;
+      }
       try {
         db.insertInvoice({
           id,
@@ -232,8 +293,7 @@ export const createContext = (config: Config) => {
           order_ref: p.orderRef,
           asset_contract_id: p.assetContractId,
           expected_amount: expected.toString(),
-          muxed_id: muxedId.toString(),
-          w_address: encodeWAddress(config.TREASURY_CONTRACT_ID, muxedId),
+          ...address,
           webhook_url: p.webhookUrl ?? null,
           expires_at: expiresInMinutes ? new Date(Date.now() + expiresInMinutes * 60_000).toISOString() : null,
           fiat_amount: fiat?.amount ?? null,
@@ -294,6 +354,7 @@ export const createContext = (config: Config) => {
 
   return {
     keepalive,
+    watchtower,
     lab,
     explorerTx: EXPLORER_TX,
     network,
@@ -315,6 +376,8 @@ export const createContext = (config: Config) => {
     isExpired,
     toRefundDto,
     toMerchantDto,
+    termsOf,
+    addressFor,
     invoiceDtos,
     invoiceDto,
     auth,

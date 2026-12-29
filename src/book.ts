@@ -1,3 +1,4 @@
+import type { Attestation } from "./attest";
 import { type Config, log } from "./config";
 import type { Db, InvoiceRow } from "./db";
 import { earnedStroops, parseSplits, payoutTerms } from "./settlement";
@@ -7,14 +8,16 @@ import { depositReference, type PayoutTerm, submitTreasuryConfirm, submitTreasur
  * Keeps the treasury contract's book in step with what the poller saw.
  *
  * Every deposit credited to an invoice is attested on-chain with `credit`, which also writes the
- * invoice's payout terms the first time. From then on the contract itself refuses to send that
+ * invoice's payout terms the first time. The contract takes this server's word only so far: the
+ * terms must hash to the invoice id the buyer paid, and with a watchtower appointed the deposit
+ * must match the watchtower's own note of it. From then on the contract refuses to send that
  * money anywhere but to those recipients or back to its payer. Payouts and refunds therefore wait
  * for the invoice's credits (`flush`) before they are submitted.
  */
 const RETRIES = 3;
 const RETRY_MS = 4_000;
 
-export const createBook = (db: Db, config: Config) => {
+export const createBook = (db: Db, config: Config, attestation: Attestation) => {
   const adminSecret = config.TREASURY_ADMIN_SECRET ?? config.DEMO_PAYER_SECRET;
   const inFlight = new Map<string, Promise<void>>();
 
@@ -42,7 +45,10 @@ export const createBook = (db: Db, config: Config) => {
     // What the invoice owes its recipients as of now: the contract uses it to decide who can take
     // what if this service ever goes silent.
     const earned = earnedStroops(db, invoice);
+    const reference = depositReference(event.id);
     try {
+      // The contract wants the watchtower's note of this deposit first; give it a moment to arrive.
+      await attestation.wait(reference);
       const tx = await submitTreasuryCredit({
         rpcUrl: config.STELLAR_RPC_URL,
         networkPassphrase: config.STELLAR_NETWORK_PASSPHRASE,
@@ -54,8 +60,10 @@ export const createBook = (db: Db, config: Config) => {
         from: event.from_address,
         stroops: BigInt(event.amount),
         // The contract ignores a reference it has already credited, so a retry can never double-credit.
-        reference: depositReference(event.id),
+        reference,
         earned,
+        // Rows made before ids were bound have no salt; the contract still knows their invoices.
+        salt: invoice.salt ? Buffer.from(invoice.salt, "hex") : Buffer.alloc(32),
       });
       db.updateCredit(eventId, "SENT", tx.txHash, null);
       if (invoice.kind === "tab") db.setTabReported(invoice.id, earned.toString());

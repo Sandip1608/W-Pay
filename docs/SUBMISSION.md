@@ -27,6 +27,10 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
 - One payout can be split between a merchant, a seller and a platform fee in a single transaction.
 - The treasury contract, not the server, enforces where an invoice's money may go: only to the recipients
   recorded for it, or back to the people who paid it.
+- The server cannot lie about a payment either. The id inside each address is a hash of who it pays, checked
+  by the contract, and a deposit is recorded only when an independent watchtower's note of the public
+  transfer event and the server's record agree. On testnet, eight attempts to record or return a real
+  payment falsely with the server's key were refused.
 - Invoices can be priced in USD or EUR and paid in XLM or USDC at a locked rate.
 - The same mechanism charges per API request: standard x402 for agents, and prepaid tabs that pay once and
   then serve thousands of requests without a transaction each.
@@ -54,13 +58,13 @@ outside business uses it yet.
 **Proof it fits.** The repository includes Orbit Supply, a small shop built only on the public SDK, the pay
 button and signed webhooks, with a membership sold as a subscription. It runs on the hosted demo at `/store`.
 `npm run compare:cost` puts numbers on the alternative: 10,000 customers with an account each lock 10,000 XLM
-in reserves (15,000 with USDC); with W-Pay nothing is locked and about 889 XLM is spent on fees, measured on
-testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with more than about 55 deposits each).
+in reserves (15,000 with USDC); with W-Pay nothing is locked and about 1,984 XLM is spent on fees, measured on
+testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with more than about 11 deposits each).
 
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. [EVIDENCE.md](EVIDENCE.md) lists a testnet transaction for every
-feature above. 111 service tests and 41 contract tests run in CI, a daily job re-checks every cited transaction on public
+feature above. 115 service tests and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 
@@ -88,5 +92,6 @@ Record against the hosted demo so the URL in the video is the one judges can ope
 - [ ] `npm run check` and the CI run on `main` are green.
 - [ ] `DEMO_STORE=true` is set on the host and `/store` opens.
 - [ ] `DEMO_LAB=true` is set on the host and `/lab` shows a treasury (the first one opens five minutes after start).
+- [ ] `WATCHTOWER_SECRET` and `WATCHTOWER_IN_PROCESS=true` are set on the host, and a test invoice can be paid out (without a running watchtower, payouts wait forever).
 - [ ] The three badges at the top of the README are green; the contract-build workflow has not run on GitHub yet.
 - [ ] Create one invoice of each kind on the hosted demo so the dashboard is not empty when a judge opens it.

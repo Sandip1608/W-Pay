@@ -123,5 +123,7 @@ scripts/agent-tab.ts  the same client using a prepaid tab
 scripts/agent-x402.ts  the official x402 client paying the same endpoint
 scripts/treasury.ts  deploy / upgrade / guardian / balance / withdraw for the treasury contract
 src/guardian.ts      the guardian's signing side: ML-DSA-65 key, message and signature (CAP-87)
+src/watchtower.ts    the second attester: notes each deposit as its transfer event shows it (run: npm run watchtower)
+src/attest.ts        the server waiting for the watchtower's note before it records or returns a deposit
 contracts/treasury  Soroban treasury that enforces payout and refund rules + tests (build: stellar contract build, stellar-cli 30+)
 ```

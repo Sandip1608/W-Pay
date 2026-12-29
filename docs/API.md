@@ -6,7 +6,7 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/merchants` | – (`X-Signup-Token` when `SIGNUP_TOKEN` is set) | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) + `webhookSecret` and `addressKey` (shown once) |
+| `POST` | `/api/merchants` | – (`X-Signup-Token` when `SIGNUP_TOKEN` is set) | `{ name, payoutAddress }` → merchant + `apiKey` (shown once; only its SHA-256 is stored) + `webhookSecret` and `addressKey` (shown once). The merchant carries `terms`: who its addresses pay when an invoice names no splits |
 | `GET` | `/api/merchants/me` | key | the merchant behind the key |
 | `POST` | `/api/invoices` | key | `{ orderRef, asset \| assetContractId, expectedAmount \| (fiatAmount, fiatCurrency?), webhookUrl?, expiresInMinutes?, splits?, derived? }` → invoice with `wAddress`, `checkoutPath` |
 | `GET` | `/api/invoices?limit=` | key | invoices with status, received / settled amounts, payments and payouts |
@@ -43,7 +43,7 @@ Merchant endpoints need `Authorization: Bearer <api key>` and only ever see that
 | `POST` | `/api/demo-webhook` | – | demo receiver: verifies `X-Signature-256`, returns 200/401 |
 
 `asset` is a code from `/api/config` (`XLM`, `USDC`). Amounts are decimal strings in asset units (7 decimals,
-like every SAC). `muxedId` is a decimal string because `uint64` exceeds JS safe integers. Errors are always
+like every SAC). `muxedId` is a decimal string because `uint64` exceeds JS safe integers. Every invoice also carries `terms` (who it pays, in basis points) and `salt`: the id inside `wAddress` is the first eight bytes of SHA-256("w-pay invoice id v1" ‖ the terms as XDR ‖ the salt), which the treasury contract checks, so the SDK's `addressPays({ wAddress, terms, salt })` tells you whether the address can pay anyone else. Errors are always
 `{ code, message, details }`. Endpoints that need no key and create something (signup, tabs, payment links,
 402 challenges, payment relay) allow `RATE_LIMIT_PER_MINUTE` requests per client and minute (default 60), then
 answer `429 RATE_LIMITED` with `Retry-After`.

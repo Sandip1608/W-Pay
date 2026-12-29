@@ -124,8 +124,10 @@ export interface InvoiceRow {
   fiat_amount: string | null;
   fiat_currency: string | null;
   fiat_rate: string | null;
-  /** JSON payout terms as written to the treasury contract by this invoice's first credit. */
+  /** JSON payout terms: fixed when the address is made, because the invoice id is their hash. */
   terms: string | null;
+  /** Hex of the 32-byte salt that, hashed with the terms, gives `muxed_id`. Null on rows made before ids were bound. */
+  salt: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -340,6 +342,7 @@ export const openDb = (dbPath: string) => {
   }
   if (!invoiceCols.some((c) => c.name === "kind")) sql.exec("ALTER TABLE invoices ADD COLUMN kind TEXT NOT NULL DEFAULT 'invoice'");
   if (!invoiceCols.some((c) => c.name === "terms")) sql.exec("ALTER TABLE invoices ADD COLUMN terms TEXT");
+  if (!invoiceCols.some((c) => c.name === "salt")) sql.exec("ALTER TABLE invoices ADD COLUMN salt TEXT");
   const merchantCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('merchants')").all();
   if (!merchantCols.some((c) => c.name === "webhook_secret")) sql.exec("ALTER TABLE merchants ADD COLUMN webhook_secret TEXT");
   const refundCols = sql.prepare<[], { name: string }>("SELECT name FROM pragma_table_info('refunds')").all();
@@ -367,8 +370,8 @@ export const openDb = (dbPath: string) => {
 
   const stmts = {
     insertInvoice: sql.prepare(
-      `INSERT INTO invoices (id, kind, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, fiat_amount, fiat_currency, fiat_rate, created_at, updated_at)
-       VALUES (@id, @kind, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @fiat_amount, @fiat_currency, @fiat_rate, @ts, @ts)`,
+      `INSERT INTO invoices (id, kind, merchant_id, order_ref, asset_contract_id, expected_amount, muxed_id, w_address, webhook_url, expires_at, splits, fiat_amount, fiat_currency, fiat_rate, terms, salt, created_at, updated_at)
+       VALUES (@id, @kind, @merchant_id, @order_ref, @asset_contract_id, @expected_amount, @muxed_id, @w_address, @webhook_url, @expires_at, @splits, @fiat_amount, @fiat_currency, @fiat_rate, @terms, @salt, @ts, @ts)`,
     ),
     invoiceById: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE id = ?"),
     invoiceByMuxedId: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE muxed_id = ?"),
@@ -521,7 +524,12 @@ export const openDb = (dbPath: string) => {
 
     insertInvoice: (
       i: Pick<InvoiceRow, "id" | "order_ref" | "asset_contract_id" | "expected_amount" | "muxed_id" | "w_address" | "webhook_url"> &
-        Partial<Pick<InvoiceRow, "kind" | "merchant_id" | "expires_at" | "splits" | "fiat_amount" | "fiat_currency" | "fiat_rate">>,
+        Partial<
+          Pick<
+            InvoiceRow,
+            "kind" | "merchant_id" | "expires_at" | "splits" | "fiat_amount" | "fiat_currency" | "fiat_rate" | "terms" | "salt"
+          >
+        >,
     ) =>
       stmts.insertInvoice.run({
         kind: "invoice",
@@ -531,6 +539,8 @@ export const openDb = (dbPath: string) => {
         fiat_amount: null,
         fiat_currency: null,
         fiat_rate: null,
+        terms: null,
+        salt: null,
         ...i,
         ts: now(),
       }),

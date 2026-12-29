@@ -34,5 +34,5 @@ for (const trustline of [false, true]) {
   console.log(`  W-Pay ties up less than an account until about ${breakEvenDeposits(baseReserve, trustline)} deposits per customer.\n`);
 }
 console.log(
-  `W-Pay fees measured on testnet: first deposit ${fromStroops(MEASURED_FEES.firstDepositRecord)}, later deposits ${fromStroops(MEASURED_FEES.repeatDepositRecord)}, payout ${fromStroops(MEASURED_FEES.payout)} XLM.`,
+  `W-Pay fees measured on testnet: the watchtower's note ${fromStroops(MEASURED_FEES.depositNote)} per deposit, recording a first deposit ${fromStroops(MEASURED_FEES.firstDepositRecord)}, later deposits ${fromStroops(MEASURED_FEES.repeatDepositRecord)}, payout ${fromStroops(MEASURED_FEES.payout)} XLM.`,
 );
