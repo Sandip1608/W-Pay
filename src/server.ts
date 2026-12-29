@@ -73,9 +73,10 @@ export const createApp = (config: Config) => {
   app.get("/subscribe/:id", (_req, res) => {
     res.sendFile(path.join(publicDir, "subscribe.html"));
   });
-  // The wallet connector is served from our own origin, not a third-party CDN.
-  app.get("/vendor/freighter-api.js", (_req, res) => {
-    res.sendFile(path.join(publicDir, "..", "node_modules", "@stellar", "freighter-api", "build", "index.min.js"));
+  // The wallet connector is served from our own origin, not a third-party CDN. @stellar/varial-sdk is
+  // the renamed @stellar/freighter-api: same browser global (window.freighterApi), same calls.
+  app.get("/vendor/varial-sdk.js", (_req, res) => {
+    res.sendFile(path.join(publicDir, "..", "node_modules", "@stellar", "varial-sdk", "build", "index.min.js"));
   });
   app.use(express.static(publicDir));
   app.use(errorHandler);

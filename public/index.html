@@ -495,7 +495,13 @@ $("form").addEventListener("submit", async (e) => {
   const { splitTo, splitPct, expiresInMinutes, amount, pricedIn, ...rest } = data;
   const body = { ...rest, ...(pricedIn ? { fiatAmount: String(amount), fiatCurrency: pricedIn } : { expectedAmount: String(amount) }) };
   if (String(expiresInMinutes).trim()) body.expiresInMinutes = Number(expiresInMinutes);
-  if (String(splitTo).trim()) body.splits = [{ to: String(splitTo).trim(), bps: Math.round(Number(splitPct || 0) * 100), label: "partner" }];
+  if (String(splitTo).trim()) {
+    const pct = Number(String(splitPct).trim());
+    if (!String(splitPct).trim() || !Number.isFinite(pct) || pct < 0.01 || pct > 100) {
+      return setMsg($("formMsg"), "Their share must be a percentage between 0.01 and 100", "err");
+    }
+    body.splits = [{ to: String(splitTo).trim(), bps: Math.round(pct * 100), label: "partner" }];
+  }
   try {
     const inv = await post("/api/invoices", body);
     setMsg($("formMsg"), `Created ${inv.orderRef} → ${short(inv.wAddress, 8, 8)}`, "ok");

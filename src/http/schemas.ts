@@ -72,7 +72,12 @@ export const createInvoiceSchema = z.object({
     .array(
       z.object({
         to: z.string().trim().refine(isValidPayoutAddress, "must be a G... account or C... contract address"),
-        bps: z.number().int().min(1).max(10_000),
+        // Basis points: 100 = 1%. The messages speak in percent, since that is how people think of a share.
+        bps: z
+          .number({ error: "share must be a whole number of basis points (100 = 1%)" })
+          .int("share must be a whole number of basis points (100 = 1%)")
+          .min(1, "share must be at least 0.01% (1 basis point)")
+          .max(10_000, "share must be 100% or less (at most 10000 basis points)"),
         label: z.string().trim().min(1).max(40).optional(),
       }),
     )

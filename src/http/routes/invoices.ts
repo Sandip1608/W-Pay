@@ -18,7 +18,13 @@ export const invoicesRoutes = (app: Router, ctx: AppContext): void => {
     const assetContractId = resolveAsset(body.asset, body.assetContractId);
     const feeBps = config.PLATFORM_FEE_ADDRESS ? config.PLATFORM_FEE_BPS : 0;
     if ((body.splits ?? []).reduce((sum, sp) => sum + sp.bps, 0) + feeBps > 10_000) {
-      throw new ApiError(400, "INVALID_SPLITS", `splits plus the ${feeBps} bps platform fee add up to more than 100%`);
+      throw new ApiError(
+        400,
+        "INVALID_SPLITS",
+        feeBps
+          ? `the shares add up to more than 100% once the ${feeBps / 100}% platform fee is included`
+          : "the shares add up to more than 100%",
+      );
     }
 
     if ((body.expectedAmount === undefined) === (body.fiatAmount === undefined)) {

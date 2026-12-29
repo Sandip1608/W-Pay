@@ -220,6 +220,15 @@ test("invoices accept an expiry and splits, and reject splits above 100% includi
     ).json.code,
     "INVALID_SPLITS",
   );
+  // A share over 100% is explained in percent, not as a raw number limit.
+  const over = await call(
+    "POST",
+    "/api/invoices",
+    { orderRef: "s2b", asset: "XLM", expectedAmount: "10", splits: [{ to: partner, bps: 15000 }] },
+    m.apiKey,
+  );
+  assert.equal(over.status, 400);
+  assert.match(JSON.stringify(over.json.details), /share must be 100% or less/);
   assert.equal(
     (
       await call(
@@ -358,7 +367,7 @@ test("wallet payment endpoints validate the payer and refuse foreign transaction
       .status,
     404,
   );
-  const script = await call("GET", "/vendor/freighter-api.js");
+  const script = await call("GET", "/vendor/varial-sdk.js");
   assert.equal(script.status, 200);
   assert.ok(script.text.includes("freighterApi"));
 });
