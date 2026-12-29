@@ -85,6 +85,31 @@ test("a payment that arrives proves the wallet works, and no report can overrule
   assert.equal(summary?.reportedProblems, 0);
 });
 
+test("a payment from the server's own demo wallet proves nothing about a wallet", async () => {
+  const c = (await (await post("/api/public/wallet-checks", { wallet: "albedo" })).json()) as { id: string; wAddress: string };
+  const inv = server.db.sql
+    .prepare<[string], { id: string; asset_contract_id: string; muxed_id: string }>(
+      "SELECT id, asset_contract_id, muxed_id FROM invoices WHERE w_address = ?",
+    )
+    .get(c.wAddress);
+  assert.ok(inv);
+  server.db.insertEvent({
+    id: "evt-wallet-demo",
+    invoice_id: inv.id,
+    match: "MATCHED",
+    tx_hash: "ef".repeat(32),
+    ledger: 1,
+    ledger_closed_at: new Date().toISOString(),
+    asset_contract_id: inv.asset_contract_id,
+    from_address: Keypair.fromSecret(process.env.DEMO_PAYER_SECRET ?? "").publicKey(),
+    amount: "1000000",
+    to_muxed_id: inv.muxed_id,
+  });
+  server.db.updateInvoice(inv.id, "1000000", "PAID");
+  assert.equal(((await get(`/api/public/wallet-checks/${c.id}`)) as { result: string }).result, "waiting");
+  assert.equal((await row("albedo"))?.paid, 0);
+});
+
 test("an unknown wallet or outcome is refused", async () => {
   assert.equal((await post("/api/public/wallet-checks", { wallet: "not-a-wallet" })).status, 400);
   const c = (await (await post("/api/public/wallet-checks", { wallet: "xbull" })).json()) as { id: string };

@@ -76,7 +76,9 @@ export const walletsRoutes = (app: Router, ctx: AppContext): void => {
   const paidBy = (invoiceId: string) => {
     const invoice = db.getInvoice(invoiceId);
     if (!invoice || (invoice.status !== "PAID" && invoice.status !== "OVERPAID")) return undefined;
-    const event = db.eventsForInvoices([invoiceId]).find((e) => e.match === "MATCHED");
+    // Only a payment from somewhere other than the server's own demo wallet proves anything about a
+    // wallet: anyone can make the demo wallet pay any invoice.
+    const event = db.eventsForInvoices([invoiceId]).find((e) => e.match === "MATCHED" && e.from_address !== ctx.payerPublicKey);
     return event ? { txHash: event.tx_hash, explorerUrl: `${explorerTx}${event.tx_hash}`, at: event.ledger_closed_at } : undefined;
   };
 
