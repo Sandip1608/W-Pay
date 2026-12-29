@@ -8,7 +8,8 @@
  *
  * The admin appoints the key first: `npx tsx scripts/treasury.ts watchtower <G...>`.
  * Optional: WATCHTOWER_GRACE_SECONDS (default 0: note at once), WATCHTOWER_POLL_SECONDS (default 5),
- * WATCHTOWER_ONCE=1 (one pass over recent ledgers, then exit), WATCHTOWER_BACK_LEDGERS (how far back
+ * WATCHTOWER_ONCE=1 (one pass over recent ledgers, then exit), WATCHTOWER_FOR_SECONDS (watch this long,
+ * then exit: for a scheduled job such as .github/workflows/watchtower.yml), WATCHTOWER_BACK_LEDGERS (how far back
  * the first pass looks; default 1000), WATCHTOWER_TOKENS (comma-separated token contracts to watch;
  * default: native XLM and Circle's USDC on the network).
  */
@@ -59,6 +60,17 @@ if (process.env.WATCHTOWER_ONCE === "1") {
   }
 } else {
   watchtower.start(Number(process.env.WATCHTOWER_POLL_SECONDS ?? 5) * 1000);
-  // The timer does not keep the process alive by itself.
-  setInterval(() => undefined, 60_000);
+  const forSeconds = Number(process.env.WATCHTOWER_FOR_SECONDS ?? 0);
+  if (forSeconds > 0) {
+    // A scheduled run: watch for a while, finish the pass in progress, and exit cleanly.
+    setTimeout(() => {
+      void watchtower.stop().then(() => {
+        say(`watched for ${forSeconds} s, stopping`);
+        process.exit(0);
+      });
+    }, forSeconds * 1000);
+  } else {
+    // The timer does not keep the process alive by itself.
+    setInterval(() => undefined, 60_000);
+  }
 }

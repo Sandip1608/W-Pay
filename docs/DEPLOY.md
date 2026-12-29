@@ -71,6 +71,15 @@ Supabase pauses a free project after a week without activity; the copy stays and
 
 Without `DATABASE_URL`, attach a disk at `/app/data` (paid plan) or use a host with volumes.
 
+**A watchtower apart from the server.** `.github/workflows/watchtower.yml` runs the watchtower on GitHub's
+machines every ten minutes, watching for nine minutes each time. Add the repository secret
+`WATCHTOWER_SECRET` (the key the treasury names as its watchtower; set `TREASURY_CONTRACT_ID` as a repository
+variable for a treasury other than the README's). It waits a minute before noting a deposit and skips any
+already noted, so beside the server's own watchtower it does the noting only while the server is down. To run
+the watchtower only there, remove `WATCHTOWER_SECRET` from the host: payouts then wait for its next run.
+Scheduled runs start only once the repository is public, where Actions minutes are free; until then it can be
+run by hand (Actions → Watchtower → Run workflow).
+
 ## After it is up
 
 ```bash

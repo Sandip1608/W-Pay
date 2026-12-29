@@ -1,0 +1,67 @@
+name: Watchtower
+
+# The treasury records a deposit only after its watchtower has noted it, and a payer can take back a
+# noted deposit alone if the operator goes silent. The watchtower is meant to run apart from the W-Pay
+# server, so that a server that is down, or whose key is stolen, does not take it down too. This runs
+# it on GitHub's machines, independent of the host that runs the server.
+#
+# On the hosted demo the server also runs a watchtower inside itself (WATCHTOWER_IN_PROCESS), so that
+# payouts do not wait for a scheduled job. This one waits WATCHTOWER_GRACE_SECONDS before noting a
+# deposit, skips any that is already noted, and so does the noting only when the server's has not:
+# while the server is down. To run the watchtower only here, remove WATCHTOWER_SECRET from the server.
+#
+# Needs the repository secret WATCHTOWER_SECRET: the S... key the treasury names as its watchtower.
+# Optional repository variable TREASURY_CONTRACT_ID (default: the testnet treasury in the README).
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One watchtower at a time; a run that starts while another is watching waits for it.
+concurrency:
+  group: watchtower
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Note deposits to the treasury
+    # Scheduled runs only once the repository is public, where Actions minutes are free: ten-minute
+    # runs around the clock would use a private repository's monthly allowance in days.
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    env:
+      WATCHTOWER_SECRET: ${{ secrets.WATCHTOWER_SECRET }}
+      TREASURY_CONTRACT_ID: ${{ vars.TREASURY_CONTRACT_ID || 'CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3' }}
+      # Watch for nine minutes, then hand over to the next scheduled run.
+      WATCHTOWER_FOR_SECONDS: "540"
+      WATCHTOWER_POLL_SECONDS: "10"
+      # Leave a deposit to the server's own watchtower for a minute; note it here only if it did not.
+      WATCHTOWER_GRACE_SECONDS: "60"
+      # Look back about twelve hours on each start, which covers late or skipped scheduled runs.
+      WATCHTOWER_BACK_LEDGERS: "8640"
+    steps:
+      - name: Check the watchtower key is set
+        id: key
+        run: |
+          if [ -z "$WATCHTOWER_SECRET" ]; then
+            echo "::notice::Add the repository secret WATCHTOWER_SECRET to run the watchtower here."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.key.outputs.set == 'true'
+        uses: actions/checkout@v4
+      - if: steps.key.outputs.set == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # The watchtower needs only the Stellar SDK: skip native builds (the database is not used).
+      - if: steps.key.outputs.set == 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.key.outputs.set == 'true'
+        run: npm run watchtower

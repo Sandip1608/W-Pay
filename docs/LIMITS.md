@@ -25,7 +25,12 @@
 
 - **The watchtower runs inside the server in the demo.** `WATCHTOWER_IN_PROCESS=true` puts the second
   attester's key next to the first so that one command gives a working demo; the protection it gives is real
-  only when it runs elsewhere (`npm run watchtower`). The service refuses this setting on mainnet. A treasury
+  only when it runs elsewhere (`npm run watchtower`). The service refuses this setting on mainnet. The hosted
+  demo also runs a second copy on GitHub's machines (`.github/workflows/watchtower.yml`, every ten minutes
+  once the repository is public), which notes deposits that arrive while the server is down. That makes its
+  uptime independent of the server's, not its key: while the server holds the same key, the two are not
+  apart. Removing `WATCHTOWER_SECRET` from the server makes them apart, at the cost of payouts waiting for the
+  next scheduled run. A treasury
   a visitor deploys with `npm run treasury:deploy` has no watchtower appointed, and there the operator attests
   alone, as before.
 - **The treasury address is derived first and deployed on request.** `npm run setup` derives the `C...` id the
