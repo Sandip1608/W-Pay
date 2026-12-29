@@ -125,7 +125,11 @@ const connectWallet = async () => {
     }
     message = { text: "Choose your wallet…", kind: "" }; last = ""; refresh();
     let picked;
-    try { picked = await swk.authModal(); } catch (err) { throw new Error(reason(err, "no wallet was chosen")); }
+    try { picked = await swk.authModal(); } catch (err) {
+      // Closing the chooser is a choice, not a failure.
+      if (/closed|cancel|reject/i.test(reason(err, ""))) throw Object.assign(new Error("no wallet chosen"), { cancelled: true });
+      throw new Error(reason(err, "no wallet was chosen"));
+    }
     if (!picked?.address) throw new Error("the wallet did not share an address");
     const name = swk.selectedModule?.productName || "your wallet";
     return {
@@ -133,7 +137,10 @@ const connectWallet = async () => {
       name,
       sign: async (xdr, networkPassphrase) => {
         let out;
-        try { out = await swk.signTransaction(xdr, { networkPassphrase, address: picked.address }); } catch (err) { throw new Error(reason(err, `${name} did not sign the payment`)); }
+        try { out = await swk.signTransaction(xdr, { networkPassphrase, address: picked.address }); } catch (err) {
+          const why = reason(err, `${name} did not sign the payment`);
+          throw Object.assign(new Error(why), { declined: /reject|declin|denied|cancel/i.test(why) });
+        }
         if (!out?.signedTxXdr) throw new Error(`${name} did not sign the payment`);
         return out.signedTxXdr;
       },
@@ -149,7 +156,10 @@ const connectWallet = async () => {
     name: "your wallet",
     sign: async (xdr, networkPassphrase) => {
       const signed = await wallet.signTransaction(xdr, { networkPassphrase, address: access.address });
-      if (signed.error || !signed.signedTxXdr) throw new Error(signed.error?.message || "the wallet did not sign the payment");
+      if (signed.error || !signed.signedTxXdr) {
+        const why = signed.error?.message || "the wallet did not sign the payment";
+        throw Object.assign(new Error(why), { declined: /reject|declin|denied|cancel/i.test(why) });
+      }
       return signed.signedTxXdr;
     },
   };
@@ -173,7 +183,11 @@ const payWallet = async () => {
     const sent = await post(`/api/public/invoices/${id}/payment-tx/submit`, { signedXdr: signed });
     message = { text: `Sent ${sent.amount}. Waiting for the network event…`, kind: "ok" };
   } catch (err) {
-    message = { text: `Wallet payment failed: ${err.message}`, kind: "err" };
+    message = err.cancelled
+      ? { text: "No wallet chosen. Pick one any time, or send to the address above from any wallet.", kind: "" }
+      : err.declined
+        ? { text: "You declined the payment in your wallet. Nothing was sent; you can try again.", kind: "" }
+        : { text: `Wallet payment failed: ${err.message}`, kind: "err" };
   } finally {
     paying = false; last = ""; refresh();
   }
