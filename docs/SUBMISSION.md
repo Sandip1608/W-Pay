@@ -9,7 +9,7 @@ Text, links and the demo video's chapters for the DoraHacks entry. Scoring is wo
 | --- | --- |
 | Live demo (Stellar testnet) | <https://w-pay.onrender.com> · [marketplace](https://w-pay.onrender.com/market) · [the "operator is gone" lab](https://w-pay.onrender.com/lab) · [wallets](https://w-pay.onrender.com/wallets) |
 | Repository | <https://github.com/Sandip1608/W-Pay> |
-| Demo video (4:37) | **VIDEO LINK: add after uploading** |
+| Demo video (5:03) | **VIDEO LINK: add after uploading** |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
 | Every claim, with its transaction | [docs/EVIDENCE.md](EVIDENCE.md) |
 
@@ -93,7 +93,7 @@ feature above. 142 service tests (line coverage reported on every run) and 53 co
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 
-## Demo video (4:37)
+## Demo video (5:03)
 
 `W-Pay demo - narrated.mp4`, recorded against the hosted demo, so every page in it is one judges can open.
 The real Varial (Freighter) extension signs the payment on camera.
@@ -105,8 +105,9 @@ The real Varial (Freighter) extension signs the payment on camera.
 | 1:39 | Pay with a real wallet | Checkout, the 14-wallet chooser, Varial showing the exact transfer, PAID with no memo | Working product |
 | 2:15 | One transaction, two payees | The contract pays the seller and the platform together; the seller reads the order's terms from the contract | Innovation, working product |
 | 2:50 | The operator is gone | The lab: a treasury whose operator key was thrown away; nine unauthorised attempts to move the money, all refused by the network | Innovation |
-| 3:21 | Mistakes refund themselves | Dashboard: a 1 XLM invoice paid, overpaid by 0.1, the excess returned automatically | Working product |
-| 4:10 | Also built | Payment links, deposit addresses, subscriptions, x402 and prepaid tabs, offline addresses, post-quantum upgrades, SDK; every claim backed by a transaction | Innovation, code quality |
+| 3:19 | Check it yourself | `/solvency`: what the treasury holds next to everything it owes, 90 invoices read back from the contract adding up to its total, an address's own lookup, and the server's key trying four rule changes, each refused because of the post-quantum guardian | Innovation, working product |
+| 3:48 | Mistakes refund themselves | Dashboard: a 1 XLM invoice paid, overpaid by 0.1, the excess returned automatically | Working product |
+| 4:37 | Also built | Payment links, deposit addresses, subscriptions, x402 and prepaid tabs, offline addresses, post-quantum upgrades, SDK; every claim backed by a transaction | Innovation, code quality |
 
 ## Before submitting
 
