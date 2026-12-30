@@ -12,6 +12,7 @@
     { href: "/lab", label: "Operator gone", match: (p) => p.startsWith("/lab"), flag: "demoLab" },
     { href: "/paywall.html", label: "Pay per request", match: (p) => p.startsWith("/paywall") },
     { href: "/wallets", label: "Wallets", match: (p) => p.startsWith("/wallets") },
+    { href: "/solvency", label: "Solvency", match: (p) => p.startsWith("/solvency") },
   ];
   const el = (tag, props = {}, ...kids) => {
     const n = Object.assign(document.createElement(tag), props);

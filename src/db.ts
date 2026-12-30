@@ -375,6 +375,7 @@ export const openDb = (dbPath: string) => {
     ),
     invoiceById: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE id = ?"),
     invoiceByMuxedId: sql.prepare<[string], InvoiceRow>("SELECT * FROM invoices WHERE muxed_id = ?"),
+    allMuxedIds: sql.prepare<[], { muxed_id: string }>("SELECT muxed_id FROM invoices"),
     listInvoices: sql.prepare<[string, number], InvoiceRow>(
       "SELECT * FROM invoices WHERE merchant_id = ? AND kind = 'invoice' ORDER BY created_at DESC, rowid DESC LIMIT ?",
     ),
@@ -546,6 +547,8 @@ export const openDb = (dbPath: string) => {
       }),
     getInvoice: (id: string) => stmts.invoiceById.get(id),
     getInvoiceByMuxedId: (muxedId: string) => stmts.invoiceByMuxedId.get(muxedId),
+    /** Every invoice id this service has made, for the solvency check's list of liabilities. */
+    allMuxedIds: (): string[] => stmts.allMuxedIds.all().map((r) => r.muxed_id),
     listInvoices: (merchantId: string, limit: number) => stmts.listInvoices.all(merchantId, limit),
     listByKind: (merchantId: string, kind: InvoiceKind, limit: number) => stmts.listByKind.all(merchantId, kind, limit),
 

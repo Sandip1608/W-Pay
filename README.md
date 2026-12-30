@@ -40,8 +40,9 @@ treasury address, and starts the API, the dashboard and the hosted checkout page
 | **Try the marketplace** | Open `/market` (on with `DEMO_STORE=true`): Orbit Market, built only on the SDK and webhooks. Open a shop (a testnet account is made for you), list something, buy it, and watch the contract pay the seller 95% and the platform 5% in one transaction. The seller's dashboard reads each order's terms from the contract and shows how to collect without the platform. |
 | **Pay from your own wallet** | On any checkout, **Pay with your wallet** opens a chooser of fourteen wallets (Varial/Freighter, xBull, Albedo, LOBSTR, MetaMask and more): W-Pay builds the transfer, the wallet signs it. Paid from the Freighter extension on testnet ([evidence](docs/EVIDENCE.md)). `/wallets` records which wallets can pay a `W...` address; [docs/WALLETS.md](docs/WALLETS.md) says what is known for each. |
 | **Try the operator-gone lab** | Open `/lab` on a demo started with `DEMO_LAB=true`: a real treasury whose operator key was thrown away. Collect as the merchant, take back the overpayment as the payer, then run nine theft attempts and read the network's answer to each. |
+| **Check it can't run off with the money** | Open [`/solvency`](https://w-pay.onrender.com/solvency) or run `npm run verify:solvency` (no key, no W-Pay server): what the treasury holds next to everything it owes, every invoice read back from contract storage and added up to the contract's own total, what any address is owed, and the admin key's rule changes tried and refused. |
 | **Check every claim, with no key** | `npm run verify:evidence` looks up every transaction and contract this repository cites on Stellar's public Horizon and RPC. `npm run verify:wasm` checks that the treasury on testnet runs the contract in this repository, byte for byte. |
-| **Tests** | `npm run check`: typecheck, lint and 133 service tests, no network needed (the Postgres one runs in CI, which reports coverage, 87% of lines, on every run). `(cd contracts/treasury && cargo test)`: 47 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
+| **Tests** | `npm run check`: typecheck, lint and 142 service tests, no network needed (the Postgres one runs in CI, which reports coverage, 87% of lines, on every run). `(cd contracts/treasury && cargo test)`: 53 contract tests. `npm run demo:e2e` makes a real testnet payment and payout. |
 | **On chain** | Treasury [`CDQH3D…MPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) on Stellar testnet. [docs/EVIDENCE.md](docs/EVIDENCE.md) lists a transaction for every feature. |
 | **Built when** | The whole repository was written during the submission period; the first commit is dated 25 December 2026. |
 | **What is not real** | [docs/LIMITS.md](docs/LIMITS.md) says which parts are testnet conveniences and what is not built. [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) says what is still trusted. |
@@ -134,23 +135,40 @@ the watchtower lying together, an invoice id being only 64 bits (finding other t
 about 2^64 hashes), and the demo itself, where both keys sit on one machine and the admin and operator are
 one key ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md), [docs/LIMITS.md](docs/LIMITS.md)).
 
-### The last trusted key, behind a post-quantum signature
+### Every rule change behind a post-quantum signature
 
-Everything above is enforced by the contract's code, so the key that can replace that code is the one that
-matters most. The admin can put it behind a second key, the **guardian**: an ML-DSA-65 key (FIPS 204) kept
-offline. From then on the code changes only with the admin's signature and the guardian's signature on that
-exact code hash, for that treasury, on that network, usable once. The contract checks it with the network's
-own ML-DSA verification, which Protocol 30 added (CAP-87). A stolen admin key, or one day a forged Ed25519
-signature, is then not enough to rewrite the rules.
+Everything above is enforced by the contract's code, so whoever can change that code, or the keys it trusts,
+matters most. On the live treasury that power sits behind a second key, the **guardian**: an ML-DSA-65 key
+(FIPS 204) kept offline. Since 30 December 2026 the treasury changes its code, its operator, its watchtower
+or the operator-silence period only with the admin's signature **and** the guardian's signature on that
+exact change, for that treasury, on that network, usable once. The contract checks it with the network's
+own ML-DSA verification, which Protocol 30 added (CAP-87). The server's key is the admin and the operator,
+and it alone can no longer change a single rule; a forged Ed25519 signature one day would not be enough
+either.
+
+On the main treasury: guardian set [`9efd63b1…4076bac4`](https://stellar.expert/explorer/testnet/tx/9efd63b165bab843dd287e319dcbd09aa7f8c4dcb56a994e51db12c44076bac4); the watchtower re-appointed with the guardian's signature,
+verified by the network [`5b4259cc…e5ac467d`](https://stellar.expert/explorer/testnet/tx/5b4259cc98a3c6699777e1aff1f20cab8fd5a546ccd53d3bf88ba456e5ac467d). `npm run verify:solvency` tries the admin key alone on `set_operator`,
+`set_watchtower`, `set_reclaim_after` and `upgrade`; each is refused with contract error 12, on every run.
+
+### Proof of solvency, from the ledger alone
+
+The contract keeps what it owes as a rule, not a report: `allocated` (credited to invoices) and `pending`
+(deposits the watchtower noted that nobody has dealt with yet), per asset, and it refuses any payment that
+would leave it holding less. The admin can withdraw only what nobody is owed. [`/solvency`](https://w-pay.onrender.com/solvency)
+and `npm run verify:solvency` show it from outside, with no key: the contract's `solvency(asset)`, then every
+invoice named by its `credited` events read back from storage and added up. When the sum equals the
+contract's total, as it does for all 89 invoices on testnet, no liability is missing from the list, so the
+server cannot hide one. Anyone can paste an address and see what the treasury owes it, as a seller or as a
+buyer. Unlike a published proof of liabilities, nothing here depends on the operator publishing it.
+
+The earlier trial of the guardian on code upgrades alone:
 
 Run on testnet on 29 December 2026, on a trial treasury [`CCZMV3XE…45YLBD76`](https://stellar.expert/explorer/testnet/contract/CCZMV3XEKRPPKXE62DG3PMGME3XYOLG3F32JTWPAHZIRXIBG45YLBD76)
 running the code the main treasury had at the time: guardian set [`721e8b77…bfd8c3c3`](https://stellar.expert/explorer/testnet/tx/721e8b77c74269a658c6ea4865cb97bb3f1862d0c62e3fee599b6f65bfd8c3c3),
 code replaced with both signatures [`e278efc9…f750793f`](https://stellar.expert/explorer/testnet/tx/e278efc9bc3393f433c2e823e3f9d34ae83a08832c5abfe7d41ee7eff750793f) for 0.0035 XLM,
 guardian replaced with its own approval [`3df54adf…7de78fdb`](https://stellar.expert/explorer/testnet/tx/3df54adf551582cf506ad147fb9a4e199f2fd8cb9a898008328c4f037de78fdb).
 The admin's plain `upgrade`, a replayed approval, another ML-DSA key and an approval of different code were
-each refused in simulation. The main treasury runs this code with no guardian set yet: setting one cannot be
-undone by the admin, so it is a decision for whoever will keep the key
-([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)).
+each refused in simulation ([docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)).
 
 ## Who it is for
 
@@ -221,7 +239,7 @@ not been measured. [docs/COSTS.md](docs/COSTS.md) has the transactions behind ea
 | What | Value |
 | --- | --- |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
-| Treasury wasm hash | `44610a9809a45ed33a1d5af93f29ad9ce6a2c29cb7301a8498fd4202cf664c71` |
+| Treasury wasm hash | `2ea3e485cec3c286a3f2b16e2afa498dc61602eb5f351b13319a96f17822ea2a` |
 | One sale paid out to three parties (merchant 87.5 %, platform 2.5 %, seller 10 %) | [`083b20f5…e370e981`](https://stellar.expert/explorer/testnet/tx/083b20f5f0781e32ae385180c468ce9c760d2e1310cc7268e874c76ee370e981) |
 | Orbit Market: an order paid to its own address, then one payout to the seller (95%) and the platform (5%) | [`7f85528d…439f8701`](https://stellar.expert/explorer/testnet/tx/7f85528d06eb9a731f799cca91a280dddd7d3c11b0fcee9a3890f441439f8701) / [`1945b967…cc680101`](https://stellar.expert/explorer/testnet/tx/1945b96784d89079a67985eacd83b41b84369353b46779ab0471bcbbcc680101) |
 | An invoice paid from the Freighter extension through the checkout's wallet button | [`b7ebcfec…b918e607`](https://stellar.expert/explorer/testnet/tx/b7ebcfecde04c082996704fa22ea17a83facb04d061b4e1f00d56e75b918e607) |

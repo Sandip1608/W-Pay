@@ -687,8 +687,9 @@ fn a_deposit_the_operator_never_recorded_goes_back_to_its_sender_through_a_note(
     assert!(all.note(&f.id(9), &f.token.address, &f.payer, &50, &f.reference(1)));
     assert!(!all.note(&f.id(9), &f.token.address, &f.payer, &50, &f.reference(1)));
     assert_eq!(f.treasury.noted(&f.reference(1)).unwrap().amount, 50);
-    // A note moves nothing and locks nothing.
+    // A note moves nothing and credits no invoice; it only marks the money as its sender's.
     assert_eq!(f.treasury.allocated(&f.token.address), 0);
+    assert_eq!(f.treasury.pending(&f.token.address), 50);
     assert_eq!(
         all.try_reclaim_noted(&f.reference(1)),
         Err(Ok(Error::OperatorActive.into()))
@@ -1294,4 +1295,186 @@ fn only_the_admin_withdraws_what_is_credited_to_no_invoice() {
             .try_withdraw(&f.token.address, &to, &1),
         Err(Ok(Error::InsufficientUnallocated.into()))
     );
+}
+
+fn solvency(f: &Fixture) -> (i128, i128, i128) {
+    let s = f.treasury.solvency(&f.token.address);
+    (s.held, s.allocated, s.pending)
+}
+
+#[test]
+fn solvency_shows_what_is_held_next_to_what_is_owed_through_every_step() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    appoint_watchtower(&f);
+    assert_eq!(solvency(&f), (1_000, 0, 0));
+    // Two deposits noted: 300 for invoice 7, 50 to no invoice.
+    all.note(&f.id(7), &f.token.address, &f.payer, &300, &f.reference(1));
+    all.note(&0, &f.token.address, &f.payer, &50, &f.reference(2));
+    assert_eq!(solvency(&f), (1_000, 0, 350));
+    // Credited: owed to invoice 7 now, not to the sender as a note.
+    f.credit_earned(7, 300, 1, 300);
+    assert_eq!(solvency(&f), (1_000, 300, 50));
+    // Returned: nothing owed for it any more, and the money is gone.
+    all.give_back(&f.token.address, &f.payer, &50, &f.reference(2));
+    assert_eq!(solvency(&f), (950, 300, 0));
+    // Paid out: nothing owed, nothing held for it.
+    all.settle(&f.id(7), &300);
+    assert_eq!(solvency(&f), (650, 0, 0));
+}
+
+#[test]
+fn the_admin_cannot_withdraw_a_deposit_the_watchtower_noted() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    all.heartbeat();
+    appoint_watchtower(&f);
+    let to = Address::generate(&f.env);
+    // 1,000 held, none of it credited; the watchtower notes that 400 of it is the payer's deposit.
+    all.note(&0, &f.token.address, &f.payer, &400, &f.reference(1));
+    assert_eq!(
+        all.try_withdraw(&f.token.address, &to, &601),
+        Err(Ok(Error::InsufficientUnallocated.into()))
+    );
+    all.withdraw(&f.token.address, &to, &600);
+    assert_eq!(solvency(&f), (400, 0, 400));
+    // The payer's 400 is still there for them once the operator goes silent.
+    at(&f, SILENT);
+    assert_eq!(all.reclaim_noted(&f.reference(1)), 400);
+    assert_eq!(f.token.balance(&f.payer), 400);
+    assert_eq!(solvency(&f), (0, 0, 0));
+}
+
+#[test]
+fn with_a_guardian_the_admin_alone_can_no_longer_change_any_rule() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let other = Address::generate(&f.env);
+    all.set_guardian(&Guardian(1).key(&f.env));
+    assert_eq!(
+        all.try_set_operator(&other),
+        Err(Ok(Error::GuardianRequired.into()))
+    );
+    assert_eq!(
+        all.try_set_watchtower(&other),
+        Err(Ok(Error::GuardianRequired.into()))
+    );
+    assert_eq!(
+        all.try_set_reclaim_after(&3_600),
+        Err(Ok(Error::GuardianRequired.into()))
+    );
+    assert_eq!(f.treasury.operator(), f.admin);
+    assert_eq!(f.treasury.watchtower(), None);
+    assert_eq!(f.treasury.reclaim_after(), 14 * 24 * 3600);
+}
+
+#[test]
+fn the_guardian_approves_exactly_one_operator_watchtower_or_period() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    let guardian = Guardian(1);
+    let key = guardian.key(&f.env);
+    all.set_guardian(&key);
+    let hot = Address::generate(&f.env);
+    let tower = Address::generate(&f.env);
+    let thief = Address::generate(&f.env);
+
+    // An approval of one address appoints that address only, and only to that role.
+    let for_tower = guardian.approve(&f, APPROVE_WATCHTOWER, &f.treasury.address_subject(&tower));
+    assert!(all.try_set_watchtower_signed(&thief, &key, &for_tower).is_err());
+    assert!(all.try_set_operator_signed(&tower, &key, &for_tower).is_err());
+    // Not without the admin either.
+    assert!(f
+        .treasury
+        .try_set_watchtower_signed(&tower, &key, &for_tower)
+        .is_err());
+    all.set_watchtower_signed(&tower, &key, &for_tower);
+    assert_eq!(f.treasury.watchtower(), Some(tower.clone()));
+    // Used up: the same signature does not appoint it again.
+    assert!(all.try_set_watchtower_signed(&tower, &key, &for_tower).is_err());
+
+    let for_hot = guardian.approve(&f, APPROVE_OPERATOR, &f.treasury.address_subject(&hot));
+    all.set_operator_signed(&hot, &key, &for_hot);
+    assert_eq!(f.treasury.operator(), hot);
+
+    // A period: these seconds and no others, and still within bounds.
+    let mut subject = [0u8; 32];
+    subject[24..].copy_from_slice(&3_600u64.to_be_bytes());
+    let for_hour = guardian.approve(&f, APPROVE_RECLAIM_AFTER, &BytesN::from_array(&f.env, &subject));
+    assert!(all.try_set_reclaim_after_signed(&7_200, &key, &for_hour).is_err());
+    all.set_reclaim_after_signed(&3_600, &key, &for_hour);
+    assert_eq!(f.treasury.reclaim_after(), 3_600);
+    let mut tiny = [0u8; 32];
+    tiny[24..].copy_from_slice(&10u64.to_be_bytes());
+    let for_tiny = guardian.approve(&f, APPROVE_RECLAIM_AFTER, &BytesN::from_array(&f.env, &tiny));
+    assert_eq!(
+        all.try_set_reclaim_after_signed(&10, &key, &for_tiny),
+        Err(Ok(Error::InvalidPeriod.into()))
+    );
+
+    // Another key, even signing the right bytes, approves nothing.
+    let impostor = Guardian(2);
+    let forged = impostor.approve(&f, APPROVE_OPERATOR, &f.treasury.address_subject(&thief));
+    assert_eq!(
+        all.try_set_operator_signed(&thief, &impostor.key(&f.env), &forged),
+        Err(Ok(Error::NotGuardian.into()))
+    );
+    assert_eq!(f.treasury.operator(), hot);
+    assert_eq!(f.treasury.guardian_nonce(), 3);
+}
+
+#[test]
+fn a_stolen_admin_key_with_a_guardian_set_can_move_no_owed_money() {
+    // The whole point: the server's key is the admin and the operator, and it is stolen.
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    let tower = appoint_watchtower(&f);
+    all.set_guardian(&Guardian(1).key(&f.env));
+    all.note(&f.id(7), &f.token.address, &f.payer, &600, &f.reference(1));
+    f.credit_earned(7, 600, 1, 0);
+    all.note(&0, &f.token.address, &f.payer, &300, &f.reference(2));
+    let thief = Address::generate(&f.env);
+    // It cannot appoint itself watchtower, change the code, or shorten the waiting period,
+    assert!(all.try_set_watchtower(&thief).is_err());
+    assert!(all.try_upgrade(&other_code(&f.env)).is_err());
+    assert!(all.try_set_reclaim_after(&300).is_err());
+    assert_eq!(f.treasury.watchtower(), Some(tower));
+    // and it can withdraw only what nobody is owed: 100 of the 1,000.
+    assert!(all.try_withdraw(&f.token.address, &thief, &101).is_err());
+    all.withdraw(&f.token.address, &thief, &100);
+    assert_eq!(solvency(&f), (900, 600, 300));
+    // Invoice 7 can still only pay its recipients or its payer.
+    assert!(all.try_refund(&f.id(7), &thief, &1).is_err());
+}
+
+#[test]
+fn a_note_from_before_pending_existed_takes_nothing_off_newer_notes() {
+    let f = setup();
+    let all = f.treasury.mock_all_auths();
+    at(&f, 1_000_000);
+    appoint_watchtower(&f);
+    // A note as the previous code wrote it: stored, but never counted as pending.
+    let old = Note {
+        id: f.id(7),
+        token: f.token.address.clone(),
+        from: f.payer.clone(),
+        amount: 300,
+    };
+    f.env.as_contract(&f.treasury.address, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Note(f.reference(1)), &old);
+    });
+    // A note made on this code.
+    all.note(&0, &f.token.address, &f.payer, &50, &f.reference(2));
+    assert_eq!(f.treasury.pending(&f.token.address), 50);
+    // Dealing with the old deposit leaves the new one counted in full.
+    f.credit_earned(7, 300, 1, 0);
+    assert_eq!(solvency(&f), (1_000, 300, 50));
+    all.give_back(&f.token.address, &f.payer, &50, &f.reference(2));
+    assert_eq!(solvency(&f), (950, 300, 0));
 }

@@ -62,8 +62,9 @@
   not settled automatically unless `AUTO_SETTLE=true`. x402 payments are not written to the invoice tables.
 - One treasury serves every merchant and the operator holds the funds until payout. The contract limits what
   the operator key can do with credited money, but the service still decides which deposit belongs to which
-  invoice, and the admin key can upgrade the contract. A guardian (a post-quantum key that must co-sign
-  every upgrade) is built and was run on a trial treasury, but is not set on the main one.
+  invoice. The admin key's rule changes (code, operator, watchtower, waiting period) need the post-quantum
+  guardian's signature on the main treasury since 30 December 2026; the admin can still withdraw money that
+  no invoice and no watchtower note claims, which includes a deposit in the minutes before it is noted.
 - No backfill beyond RPC retention: if the service is down longer than the RPC event window, deposits in the
   gap are skipped (and logged). A production build would backfill from an indexer or archive RPC.
 - Partial payments made before an invoice expired are kept until the merchant refunds them. No classic `M...` / memo matching — CAP-84 only.

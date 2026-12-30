@@ -6,12 +6,16 @@
  *                                               and the guardian too once one is set)
  *   tsx scripts/treasury.ts guardian            whether code changes need a post-quantum signature, and whose
  *   tsx scripts/treasury.ts guardian-new        make a guardian seed (keep it offline; it is printed once)
- *   tsx scripts/treasury.ts set-guardian        put code changes behind the TREASURY_GUARDIAN_SEED key (admin, once)
+ *   tsx scripts/treasury.ts set-guardian        put every rule change behind the TREASURY_GUARDIAN_SEED key (admin, once)
  *   tsx scripts/treasury.ts rotate-guardian <new seed>   replace the guardian, signed by the current one (admin)
  *   tsx scripts/treasury.ts balance             pooled balance of DEMO_ASSET_CONTRACT_ID
  *   tsx scripts/treasury.ts heartbeat           record that the operator is alive
- *   tsx scripts/treasury.ts reclaim-after <s>   seconds of operator silence after which payers may reclaim (admin)
- *   tsx scripts/treasury.ts watchtower <G...>   appoint the key that notes deposits the operator has not recorded (admin)
+ *   tsx scripts/treasury.ts reclaim-after <s>   seconds of operator silence after which payers may reclaim (admin,
+ *                                               and the guardian once one is set)
+ *   tsx scripts/treasury.ts watchtower <G...>   appoint the key that notes deposits the operator has not recorded (admin,
+ *                                               and the guardian once one is set)
+ *   tsx scripts/treasury.ts operator <G...>     hand day-to-day operation to another key (admin, and the guardian once set)
+ *   tsx scripts/treasury.ts solvency            what the treasury holds of each asset next to what it owes
  *   tsx scripts/treasury.ts safety              when the operator was last seen and when payers could reclaim
  *   tsx scripts/treasury.ts withdraw <amount> [to]   move money NOT credited to any invoice (default: to the demo payer)
  *
@@ -42,12 +46,17 @@ import {
 import { loadConfig } from "../src/config";
 import {
   APPROVE_GUARDIAN,
+  APPROVE_OPERATOR,
+  APPROVE_RECLAIM_AFTER,
   APPROVE_UPGRADE,
+  APPROVE_WATCHTOWER,
+  addressSubject,
   guardianKey,
   guardianKeyHash,
   guardianMessage,
   guardianSign,
   newGuardianSeed,
+  periodSubject,
 } from "../src/guardian";
 import { deriveContractId, fromStroops, toStroops } from "../src/stellar";
 
@@ -190,15 +199,17 @@ if (cmd === "deploy") {
   if (!stored) {
     console.log("no guardian: the admin key alone can replace the contract's code");
   } else {
-    console.log(`guardian set: code changes need an ML-DSA-65 signature from the key with SHA-256 ${stored.toString("hex")}`);
+    console.log(
+      `guardian set: code, operator, watchtower and waiting-period changes need an ML-DSA-65 signature from the key with SHA-256 ${stored.toString("hex")}`,
+    );
     console.log(`approvals given so far: ${String(await view("guardian_nonce"))}`);
   }
 } else if (cmd === "guardian-new") {
   const seed = newGuardianSeed();
   console.log(`TREASURY_GUARDIAN_SEED=${seed}`);
   console.log(`public key SHA-256: ${guardianKeyHash(guardianKey(seed)).toString("hex")}`);
-  console.log("Keep the seed offline. Whoever holds it, together with the admin key, can replace the contract's code;");
-  console.log("if it is lost after `set-guardian`, the code can never be changed again.");
+  console.log("Keep the seed offline. Whoever holds it, together with the admin key, can change the contract's rules;");
+  console.log("if it is lost after `set-guardian`, the code, the operator, the watchtower and the waiting period are fixed for good.");
 } else if (cmd === "set-guardian") {
   const key = guardianKey(guardianSeed());
   console.log(`▸ set guardian ${guardianKeyHash(key).toString("hex")} on ${treasury}`);
@@ -218,15 +229,49 @@ if (cmd === "deploy") {
   const seconds = Number(rest[0]);
   if (!Number.isInteger(seconds)) throw new Error("usage: treasury.ts reclaim-after <seconds>");
   console.log(`▸ payers may reclaim after ${seconds} s of operator silence`);
-  await submit(new Contract(treasury).call("set_reclaim_after", nativeToScVal(BigInt(seconds), { type: "u64" })));
+  const period = nativeToScVal(BigInt(seconds), { type: "u64" });
+  if (await guardianOnChain()) {
+    const { key, signature } = await approve(guardianSeed(), APPROVE_RECLAIM_AFTER, periodSubject(BigInt(seconds)));
+    await submit(new Contract(treasury).call("set_reclaim_after_signed", period, bytes(key), bytes(signature)));
+  } else {
+    await submit(new Contract(treasury).call("set_reclaim_after", period));
+  }
   console.log(`✓ reclaim_after = ${String(await view("reclaim_after"))} s`);
 } else if (cmd === "watchtower") {
   const address = rest[0];
   if (!address || !StrKey.isValidEd25519PublicKey(address))
     throw new Error("usage: treasury.ts watchtower <G... address of the watchtower's key>");
   console.log(`▸ appoint watchtower ${address}`);
-  await submit(new Contract(treasury).call("set_watchtower", new Address(address).toScVal()));
+  if (await guardianOnChain()) {
+    const { key, signature } = await approve(guardianSeed(), APPROVE_WATCHTOWER, addressSubject(address));
+    await submit(new Contract(treasury).call("set_watchtower_signed", new Address(address).toScVal(), bytes(key), bytes(signature)));
+  } else {
+    await submit(new Contract(treasury).call("set_watchtower", new Address(address).toScVal()));
+  }
   console.log(`✓ watchtower = ${String(await view("watchtower"))}`);
+} else if (cmd === "operator") {
+  const address = rest[0];
+  if (!address || !StrKey.isValidEd25519PublicKey(address)) throw new Error("usage: treasury.ts operator <G... address>");
+  console.log(`▸ appoint operator ${address}`);
+  if (await guardianOnChain()) {
+    const { key, signature } = await approve(guardianSeed(), APPROVE_OPERATOR, addressSubject(address));
+    await submit(new Contract(treasury).call("set_operator_signed", new Address(address).toScVal(), bytes(key), bytes(signature)));
+  } else {
+    await submit(new Contract(treasury).call("set_operator", new Address(address).toScVal()));
+  }
+  console.log(`✓ operator = ${String(await view("operator"))}`);
+} else if (cmd === "solvency") {
+  for (const [name, id] of [
+    ["XLM", config.DEMO_ASSET_CONTRACT_ID],
+    ["USDC", config.USDC_CONTRACT_ID],
+  ] as const) {
+    if (!id) continue;
+    const s = (await view("solvency", new Address(id).toScVal())) as { held: bigint; allocated: bigint; pending: bigint };
+    const spare = s.held - s.allocated - s.pending;
+    console.log(
+      `${name}: holds ${fromStroops(s.held)}, owes invoices ${fromStroops(s.allocated)}, owes noted senders ${fromStroops(s.pending)} -> ${spare >= 0n ? `solvent, ${fromStroops(spare)} spare` : `SHORT by ${fromStroops(-spare)}`}`,
+    );
+  }
 } else if (cmd === "safety") {
   console.log(`watchtower: ${String((await view("watchtower")) ?? "none appointed")}`);
   const lastSeen = Number(await view("last_seen"));
@@ -256,7 +301,7 @@ if (cmd === "deploy") {
   if (before - after !== amount) throw new Error("balance delta does not equal the withdrawn amount");
 } else {
   console.error(
-    "usage: tsx scripts/treasury.ts deploy | upgrade | guardian | guardian-new | set-guardian | rotate-guardian <seed> | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | watchtower <G...> | safety",
+    "usage: tsx scripts/treasury.ts deploy | upgrade | guardian | guardian-new | set-guardian | rotate-guardian <seed> | balance | withdraw <amount> [to] | heartbeat | reclaim-after <seconds> | watchtower <G...> | operator <G...> | solvency | safety",
   );
   process.exit(1);
 }

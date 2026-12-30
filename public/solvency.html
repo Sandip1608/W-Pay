@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%233b2fd1%27/%3E%3Ctext x=%2716%27 y=%2723%27 font-family=%27Arial%27 font-weight=%27700%27 font-size=%2720%27 fill=%27white%27 text-anchor=%27middle%27%3EW%3C/text%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proof of solvency — W-Pay</title>
+<link rel="stylesheet" href="/ui.css">
+<script src="/ui.js" defer></script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #17181c; --muted: #6a6d76; --line: #e2e0d8;
+    --accent: #3b2fd6; --accent-ink: #ffffff; --field: #fbfaf7; --ok: #0f7a4d; --warn: #8a5a00; --bad: #a32222;
+    --owed: #3b2fd6; --pend: #b4531f; --spare: #c9c6bb;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111216; --panel: #1a1b21; --ink: #ecebe6; --muted: #9a9ca6; --line: #2c2e37; --accent: #8f86ff; --accent-ink: #111216; --field: #14151a; --ok: #6fdca8; --warn: #f0c060; --bad: #ff9a94; --owed: #8f86ff; --pend: #f0a070; --spare: #3a3c46; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 20px 64px; display: grid; gap: 18px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; line-height: 1.2; }
+  h1 span { color: var(--accent); }
+  h2 { margin: 0; font-size: 16px; }
+  p { margin: 0; color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 12px; min-width: 0; }
+  button { font: inherit; font-weight: 600; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); padding: 8px 14px; cursor: pointer; }
+  button:disabled { opacity: 0.55; cursor: progress; }
+  input { font: 13px var(--mono); padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--field); color: var(--ink); flex: 1; min-width: 0; }
+  button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  a { color: var(--accent); }
+  code, .mono { font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  .verdict { display: flex; gap: 12px; align-items: center; font-size: 18px; font-weight: 650; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; background: var(--muted); }
+  .verdict.ok .dot { background: var(--ok); } .verdict.bad .dot { background: var(--bad); }
+  .assets { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .asset { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--field); display: grid; gap: 10px; }
+  .asset h3 { margin: 0; font-size: 15px; display: flex; justify-content: space-between; align-items: baseline; }
+  .bar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: var(--spare); }
+  .bar i { display: block; height: 100%; }
+  .legend { display: grid; gap: 4px; font-size: 13.5px; }
+  .legend div { display: flex; justify-content: space-between; gap: 10px; }
+  .legend b { font: 600 13px var(--mono); }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .check { font-size: 13.5px; display: flex; gap: 8px; align-items: baseline; }
+  .ok { color: var(--ok); } .no { color: var(--bad); } .wait { color: var(--warn); }
+  .rules { display: grid; gap: 8px; }
+  .rule { display: grid; grid-template-columns: 150px 1fr; gap: 10px; font-size: 13.5px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .rule:first-child { border-top: 0; padding-top: 0; }
+  @media (max-width: 560px) { .rule { grid-template-columns: 1fr; gap: 2px; } }
+  .pq { border: 1px solid var(--accent); border-radius: 10px; padding: 12px 14px; display: grid; gap: 6px; }
+  .pq.off { border-color: var(--warn); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; border-top: 0; }
+  td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  summary { cursor: pointer; font-weight: 600; }
+  pre { margin: 0; font: 12px/1.5 var(--mono); overflow-x: auto; background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 12px; }
+  ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; color: var(--muted); }
+  .result { font-size: 13.5px; display: grid; gap: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:grid;gap:8px">
+    <h1>Can the platform run off with the money? <span>Check it yourself.</span></h1>
+    <p>Everything below is read live from the treasury contract on Stellar, not from W-Pay's database. The contract keeps what it owes and refuses any payment that would leave it holding less.</p>
+  </header>
+
+  <section aria-live="polite">
+    <div id="verdict" class="verdict"><span class="dot"></span><span id="verdictText">Reading the treasury from the network…</span></div>
+    <p id="verdictSub"></p>
+    <div id="assets" class="assets"></div>
+  </section>
+
+  <section>
+    <h2>What are you owed?</h2>
+    <p>Paste a Stellar address. It shows the invoices that pay it as a seller and what it could get back as a buyer, both read from the contract.</p>
+    <form id="lookup" class="row">
+      <label for="addr" class="sr-only" hidden>Address</label>
+      <input id="addr" placeholder="G… or C…" autocomplete="off" spellcheck="false" aria-label="Stellar address">
+      <button id="lookupBtn" type="submit">Check</button>
+    </form>
+    <div id="lookupOut" class="result"></div>
+  </section>
+
+  <section>
+    <h2>Who can change the rules</h2>
+    <div id="pq" class="pq"></div>
+    <div id="rules" class="rules"></div>
+  </section>
+
+  <section>
+    <details id="listBox">
+      <summary id="listSummary">Every liability</summary>
+      <p style="margin-top:8px">Each invoice that still holds money, read one by one from contract storage. Their sum is compared with the total the contract keeps; when they match, nothing is missing from this list.</p>
+      <div class="scroll" style="margin-top:8px"><table><thead><tr><th>Invoice id</th><th>Asset</th><th style="text-align:right">Holds</th><th style="text-align:right">Owed to sellers</th><th>Paid to</th></tr></thead><tbody id="list"></tbody></table></div>
+    </details>
+  </section>
+
+  <section>
+    <h2>Check it without us</h2>
+    <ol>
+      <li>The contract's own totals: call <code>solvency(asset)</code> on the treasury from any Stellar tool. It returns what it holds, what it owes invoices, and what it owes senders of noted deposits.</li>
+      <li>The list of invoices comes from the contract's <code>credited</code> events, so the server cannot hide one: if it did, the list would add up to less than the contract's total.</li>
+      <li>Or run the same check from the repository, against a public RPC, with no key:</li>
+    </ol>
+    <pre>git clone https://github.com/Sandip1608/W-Pay &amp;&amp; cd W-Pay &amp;&amp; npm ci
+npm run verify:solvency</pre>
+    <p id="treasuryLink"></p>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); for (const k of kids) n.append(k); return n; };
+  const short = (a) => (a && a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-6)}` : a || "—");
+  const num = (s) => Number(s);
+  let explorer = "https://stellar.expert/explorer/testnet";
+
+  const render = (r) => {
+    const allOk = r.assets.every((a) => a.solvent);
+    const allListed = r.assets.every((a) => a.reconciled);
+    $("verdict").className = `verdict ${allOk ? "ok" : "bad"}`;
+    $("verdictText").textContent = allOk ? "Solvent: the treasury holds at least everything it owes." : "Short: the treasury holds less than it owes.";
+    const invoices = r.assets.reduce((n, a) => n + a.invoiceCount, 0);
+    $("verdictSub").textContent = `${allListed ? "Every liability accounted for" : "Not every liability found"}: ${invoices} invoices read from the contract${allListed ? " add up exactly to what it says it owes." : "; see the list below."} Checked ${new Date(r.checkedAt).toLocaleString()}.`;
+
+    $("assets").replaceChildren(...r.assets.map((a) => {
+      const held = num(a.held), owed = num(a.allocated), pend = num(a.pending ?? 0);
+      const scale = Math.max(held, owed + pend) || 1;
+      const pct = (x) => `${Math.max(0, (x / scale) * 100)}%`;
+      return el("div", { className: "asset" },
+        el("h3", {}, el("span", { textContent: a.asset }), el("span", { className: a.solvent ? "ok" : "no", textContent: a.solvent ? "solvent" : "short" })),
+        el("div", { className: "bar", role: "img", ariaLabel: `${a.asset}: owed ${a.allocated} plus ${a.pending ?? 0} of ${a.held} held` },
+          el("i", { style: `width:${pct(owed)};background:var(--owed)` }),
+          el("i", { style: `width:${pct(pend)};background:var(--pend)` })),
+        el("div", { className: "legend" },
+          el("div", {}, el("span", {}, "Held by the contract"), el("b", { textContent: a.held })),
+          el("div", {}, el("span", {}, el("span", { className: "sw", style: "background:var(--owed)" }), "Owed to invoices"), el("b", { textContent: a.allocated })),
+          el("div", {}, el("span", {}, el("span", { className: "sw", style: "background:var(--pend)" }), "Owed to senders of noted deposits"), el("b", { textContent: a.pending ?? "n/a on this code" })),
+          el("div", {}, el("span", {}, el("span", { className: "sw", style: "background:var(--spare)" }), "Owed to nobody"), el("b", { textContent: a.spare }))),
+        el("div", { className: "check" },
+          el("span", { className: a.reconciled ? "ok" : "no", textContent: a.reconciled ? "✓" : "✗" }),
+          el("span", { textContent: `${a.invoiceCount} invoices hold ${a.invoicesHold}; the contract's total is ${a.allocated}.` })));
+    }));
+
+    const g = r.governance;
+    const pq = $("pq");
+    if (g.guardian) {
+      pq.className = "pq";
+      pq.replaceChildren(
+        el("b", { textContent: "Post-quantum guardian: on" }),
+        el("span", { textContent: `Changing the ${g.guardianGuards.join(", ")} needs an ML-DSA-65 signature, checked by the network itself (Protocol 30, CAP-87). The server's key alone cannot change any of them.` }),
+        el("span", { className: "mono", textContent: `key SHA-256 ${g.guardian} · approvals given: ${g.guardianApprovals ?? 0}` }));
+    } else {
+      pq.className = "pq off";
+      pq.replaceChildren(el("b", { className: "wait", textContent: "Post-quantum guardian: not set" }), el("span", { textContent: "The admin key alone can change this treasury's rules." }));
+    }
+    if (r.ruleChangesByAdminAlone?.length) {
+      pq.append(el("span", { textContent: "Tried just now with the admin key alone (simulated on the network, nothing sent):" }),
+        el("ul", { style: "margin:0;padding-left:18px;font-size:13.5px" }, ...r.ruleChangesByAdminAlone.map((t) =>
+          el("li", {}, el("code", { textContent: t.call }), " → ",
+            el("span", { className: t.refusedWith === null ? "no" : "ok", textContent: t.refusedWith === null ? "would go through" : `refused (contract error #${t.refusedWith})` })))));
+    }
+    const days = g.reclaimAfterSeconds ? (g.reclaimAfterSeconds / 86400).toFixed(g.reclaimAfterSeconds % 86400 ? 2 : 0) : "?";
+    const rows = [
+      ["Operator", g.operator, "Records deposits the watchtower confirmed, pays invoices to their recorded recipients, refunds payers. Cannot send owed money anywhere else."],
+      ["Watchtower", g.watchtower, "A second key that confirms every deposit before the operator can record it."],
+      ["Admin", g.admin, "Can move only money nobody is owed." + (g.guardian ? " Every rule change also needs the guardian." : "")],
+      ["Way out", null, `If the operator is silent for ${days} days, sellers collect and buyers reclaim with their own keys.${g.operatorLastSeen ? ` Operator last seen ${new Date(g.operatorLastSeen).toLocaleString()}.` : ""}`],
+    ];
+    $("rules").replaceChildren(...rows.map(([k, addr, text]) =>
+      el("div", { className: "rule" }, el("b", { textContent: k }),
+        el("span", {}, addr ? el("a", { className: "mono", href: `${explorer}/account/${addr}`, target: "_blank", rel: "noopener", textContent: short(addr) }) : "", addr ? " · " : "", text))));
+
+    $("listSummary").textContent = `Every liability (${r.liabilities.length} invoices still hold money)`;
+    $("list").replaceChildren(...r.liabilities.map((l) => el("tr", {},
+      el("td", { className: "mono", textContent: l.id }),
+      el("td", { textContent: l.asset }),
+      el("td", { className: "num", textContent: l.holds }),
+      el("td", { className: "num", textContent: l.owedToRecipients }),
+      el("td", { className: "mono", textContent: l.recipients.map((x) => `${short(x.to)} ${x.bps / 100}%`).join(", ") }))));
+    $("treasuryLink").replaceChildren("Treasury contract: ", el("a", { className: "mono", href: `${explorer}/contract/${r.treasury}`, target: "_blank", rel: "noopener", textContent: r.treasury }));
+  };
+
+  const load = async () => {
+    try {
+      const cfg = await fetch("/api/config").then((r) => r.json()).catch(() => ({}));
+      if (cfg.networkName === "mainnet") explorer = "https://stellar.expert/explorer/public";
+      const res = await fetch("/api/public/solvency");
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error?.message || `HTTP ${res.status}`);
+      render(body);
+    } catch (err) {
+      $("verdictText").textContent = "Could not read the treasury right now.";
+      $("verdictSub").textContent = String(err.message || err);
+    }
+  };
+
+  $("lookup").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const addr = $("addr").value.trim();
+    const out = $("lookupOut");
+    if (!/^[GC][A-Z2-7]{55}$/.test(addr)) { out.replaceChildren(el("span", { className: "no", textContent: "That is not a Stellar address (G… or C…, 56 characters)." })); return; }
+    $("lookupBtn").disabled = true;
+    out.replaceChildren(el("span", { className: "wait", textContent: "Reading the contract…" }));
+    try {
+      const res = await fetch(`/api/public/solvency/address/${addr}`);
+      const r = await res.json();
+      if (!res.ok) throw new Error(r?.error?.message || `HTTP ${res.status}`);
+      const lines = [];
+      for (const x of r.asRecipient) lines.push(el("div", {}, el("b", { textContent: "Seller · " }), `invoice ${x.id}: ${x.share}% of what it owes sellers (${x.invoiceOwesRecipients} ${x.asset} owed now)`));
+      for (const x of r.asPayer) lines.push(el("div", {}, el("b", { textContent: "Buyer · " }), `invoice ${x.id}: up to ${x.amount} ${x.asset} refundable to you`));
+      if (!lines.length) lines.push(el("span", { textContent: "This address is owed nothing by the treasury right now." }));
+      out.replaceChildren(...lines);
+    } catch (err) {
+      out.replaceChildren(el("span", { className: "no", textContent: String(err.message || err) }));
+    } finally {
+      $("lookupBtn").disabled = false;
+    }
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>

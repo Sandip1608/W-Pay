@@ -57,9 +57,13 @@ the payment arrives W-Pay marks the invoice paid, sends a signed webhook and can
   invoices can be stamped with their own addresses with no API call and no on-chain cost. A customer can
   even pay before the merchant has told the server about the invoice: the payment is held, then credited
   when the reference is registered, or returned if it never is.
-- The one key that could still rewrite the rules, the admin's upgrade key, can be put behind a post-quantum
-  guardian: an ML-DSA-65 signature on the exact code hash, verified by the network (CAP-87, also new in
-  Protocol 30). Run on testnet on a trial treasury.
+- Every rule change sits behind a post-quantum key. On the live treasury, new code, a new operator, a new
+  watchtower or a new waiting period needs an ML-DSA-65 signature from an offline guardian, verified by the
+  network (CAP-87, also new in Protocol 30). The server's own key, tried alone, is refused every time.
+- Proof of solvency anyone can run, with no key and no W-Pay server: the contract keeps what it owes and
+  refuses any payment that would break it; `/solvency` and `npm run verify:solvency` read every invoice back
+  from contract storage and add them up to the contract's own total (89 of 89 on testnet), and anyone can
+  look up what the treasury owes their address.
 - Customers pay from the wallet they already have: the checkout's **Pay with your wallet** offers fourteen
   (Varial/Freighter, xBull, Albedo, LOBSTR, MetaMask and more) through Stellar Wallets Kit. W-Pay builds the
   transfer and the wallet only signs it, so a wallet whose Send screen does not yet accept `W...` addresses
@@ -85,7 +89,7 @@ testnet. [COSTS.md](COSTS.md) states where that advantage ends (customers with m
 **Status.** Runs on Stellar testnet; the code follows the configured network and `docs/MAINNET.md` is the
 mainnet checklist. Treasury contract
 `CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`. [EVIDENCE.md](EVIDENCE.md) lists a testnet transaction for every
-feature above. 133 service tests (87% line coverage, reported on every run) and 47 contract tests run in CI, a daily job re-checks every cited transaction on public
+feature above. 142 service tests (line coverage reported on every run) and 53 contract tests run in CI, a daily job re-checks every cited transaction on public
 sources, and another rebuilds the contract and compares it with the one on testnet. Everything was built during the submission
 period.
 

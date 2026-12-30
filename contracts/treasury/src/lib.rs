@@ -21,12 +21,18 @@
 //! and the invoice still holds (`reclaim`). An operator that is alive closes that door again just by
 //! working, so it cannot be used against a merchant who is being paid normally.
 //!
+//! Solvency is a rule here, not a report: `allocated` (money credited to invoices) and `pending`
+//! (deposits the watchtower noted that nobody has dealt with yet) are kept by the contract itself,
+//! and no call can send money out that those two are owed. `solvency` shows both next to what the
+//! treasury holds, so anyone can check `held >= allocated + pending` straight from the ledger.
+//!
 //! What stays trusted: the operator and the watchtower not lying *together* about a deposit
 //! (anyone can check both against the token's transfer events, which carry `to_muxed_id`); a
-//! treasury with no watchtower appointed, where the operator attests alone; and the
-//! admin's `upgrade`, which can replace this code. The admin can put that last power behind a
-//! second, post-quantum key (the *guardian*, ML-DSA-65, verified by the network since Protocol 30,
-//! CAP-87): from then on the code changes only with the admin's signature *and* the guardian's.
+//! treasury with no watchtower appointed, where the operator attests alone; and the admin, who
+//! can replace this code and appoint the keys. The admin can put all of that behind a second,
+//! post-quantum key (the *guardian*, ML-DSA-65, verified by the network since Protocol 30,
+//! CAP-87): from then on the code, the operator, the watchtower and the waiting period change only
+//! with the admin's signature *and* the guardian's, so a stolen admin key changes no rule.
 #![no_std]
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, panic_with_error, token,
@@ -45,9 +51,13 @@ const RECLAIM_AFTER_MAX: u64 = 90 * 24 * 3600;
 /// The FIPS 204 context string of every guardian signature, so a signature made for anything else
 /// is never one for this contract.
 const GUARDIAN_CONTEXT: &[u8] = b"w-pay treasury guardian v1";
-/// What a guardian signature approves: new code, or a new guardian.
+/// What a guardian signature approves: new code, a new guardian, a new operator, a new
+/// watchtower or a new waiting period.
 const APPROVE_UPGRADE: u8 = 1;
 const APPROVE_GUARDIAN: u8 = 2;
+const APPROVE_OPERATOR: u8 = 3;
+const APPROVE_WATCHTOWER: u8 = 4;
+const APPROVE_RECLAIM_AFTER: u8 = 5;
 /// Domain tag of the hash that turns payout terms into an invoice id.
 const ID_DOMAIN: &[u8] = b"w-pay invoice id v1";
 
@@ -78,6 +88,12 @@ enum DataKey {
     Guardian,
     /// How many approvals the guardian has given; each signature names the next number.
     GuardianNonce,
+    /// Sum, per token, of deposits the watchtower noted and nobody has credited, returned or taken
+    /// back yet. That money belongs to its senders, so the admin's `withdraw` cannot reach it.
+    Pending(Address),
+    /// A note whose amount is counted in `Pending`. Notes written before `Pending` existed have
+    /// none, so dealing with them later takes nothing off the sum.
+    Counted(BytesN<32>),
 }
 
 /// On-chain record of one invoice: who gets paid, and how much has moved.
@@ -104,6 +120,18 @@ struct InvoiceV1 {
     credited: i128,
     paid_out: i128,
     refunded: i128,
+}
+
+/// What the treasury holds of one token, next to what it owes. Solvent when
+/// `held >= allocated + pending`, which the contract never lets an outgoing payment break.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Solvency {
+    pub held: i128,
+    /// Credited to invoices: leaves only to their recipients or back to their payers.
+    pub allocated: i128,
+    /// Noted by the watchtower and not dealt with yet: leaves only to its sender or into an invoice.
+    pub pending: i128,
 }
 
 /// A deposit the watchtower saw arrive that the operator had not recorded.
@@ -276,6 +304,22 @@ fn require_guardian(
         .set(&DataKey::GuardianNonce, &(nonce + 1));
 }
 
+fn has_guardian(env: &Env) -> bool {
+    env.storage().instance().has(&DataKey::Guardian)
+}
+
+/// The 32 bytes a guardian signs to approve an address for a role: SHA-256 of its XDR.
+fn address_subject(env: &Env, address: &Address) -> BytesN<32> {
+    env.crypto().sha256(&address.clone().to_xdr(env)).into()
+}
+
+/// The 32 bytes a guardian signs to approve a waiting period: the seconds, big-endian, at the end.
+fn period_subject(env: &Env, seconds: u64) -> BytesN<32> {
+    let mut bytes = [0u8; 32];
+    bytes[24..].copy_from_slice(&seconds.to_be_bytes());
+    BytesN::from_array(env, &bytes)
+}
+
 fn store_guardian(env: &Env, key: &BytesN<1952>) {
     let key_hash: BytesN<32> = env.crypto().sha256(&key.clone().into()).into();
     env.storage().instance().set(&DataKey::Guardian, &key_hash);
@@ -299,6 +343,45 @@ fn set_allocated(env: &Env, token: &Address, value: i128) {
     let key = DataKey::Allocated(token.clone());
     env.storage().persistent().set(&key, &value);
     keep(env, &key);
+}
+
+fn pending_of(env: &Env, token: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Pending(token.clone()))
+        .unwrap_or(0)
+}
+
+fn add_pending(env: &Env, token: &Address, delta: i128) {
+    let key = DataKey::Pending(token.clone());
+    env.storage()
+        .persistent()
+        .set(&key, &(pending_of(env, token) + delta));
+    keep(env, &key);
+}
+
+/// A new note: its amount is owed to its sender until someone deals with the deposit.
+fn count_note(env: &Env, reference: &BytesN<32>, token: &Address, amount: i128) {
+    add_pending(env, token, amount);
+    let key = DataKey::Counted(reference.clone());
+    env.storage().persistent().set(&key, &true);
+    keep(env, &key);
+}
+
+/// A noted deposit has been dealt with (credited, returned or taken back): it is no longer pending.
+fn settle_note(env: &Env, reference: &BytesN<32>) {
+    let counted = DataKey::Counted(reference.clone());
+    if !env.storage().persistent().has(&counted) {
+        return;
+    }
+    env.storage().persistent().remove(&counted);
+    let note: Option<Note> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::Note(reference.clone()));
+    if let Some(note) = note {
+        add_pending(env, &note.token, -note.amount);
+    }
 }
 
 fn held(env: &Env, token: &Address) -> i128 {
@@ -348,6 +431,15 @@ fn require_silence(env: &Env) {
     if silent_for < reclaim_after_of(env) {
         panic_with_error!(env, Error::OperatorActive);
     }
+}
+
+fn store_reclaim_after(env: &Env, seconds: u64) {
+    if !(RECLAIM_AFTER_MIN..=RECLAIM_AFTER_MAX).contains(&seconds) {
+        panic_with_error!(env, Error::InvalidPeriod);
+    }
+    env.storage()
+        .instance()
+        .set(&DataKey::ReclaimAfter, &seconds);
 }
 
 fn reclaim_after_of(env: &Env) -> u64 {
@@ -464,8 +556,26 @@ impl Treasury {
     }
 
     /// Admin-only: hand day-to-day operation to another (hot) key. The admin keeps `upgrade`.
+    /// Once a guardian is set, only `set_operator_signed` does this.
     pub fn set_operator(env: Env, operator: Address) {
         Self::admin(env.clone()).require_auth();
+        if has_guardian(&env) {
+            panic_with_error!(&env, Error::GuardianRequired);
+        }
+        env.storage().instance().set(&DataKey::Operator, &operator);
+    }
+
+    /// With a guardian set: appoint the operator with the admin's signature and the guardian's
+    /// approval of exactly this address.
+    pub fn set_operator_signed(
+        env: Env,
+        operator: Address,
+        guardian: BytesN<1952>,
+        signature: BytesN<3309>,
+    ) {
+        Self::admin(env.clone()).require_auth();
+        let subject = address_subject(&env, &operator);
+        require_guardian(&env, &guardian, &signature, APPROVE_OPERATOR, &subject);
         env.storage().instance().set(&DataKey::Operator, &operator);
     }
 
@@ -477,6 +587,21 @@ impl Treasury {
     /// Part of the balance that is credited to invoices and can only leave under their terms.
     pub fn allocated(env: Env, token: Address) -> i128 {
         allocated_of(&env, &token)
+    }
+
+    /// Part of the balance the watchtower noted and nobody has dealt with yet: its senders' money.
+    pub fn pending(env: Env, token: Address) -> i128 {
+        pending_of(&env, &token)
+    }
+
+    /// What the treasury holds of `token` and what it owes, in one read. Anyone can check
+    /// `held >= allocated + pending`; the contract refuses every payment that would break it.
+    pub fn solvency(env: Env, token: Address) -> Solvency {
+        Solvency {
+            held: held(&env, &token),
+            allocated: allocated_of(&env, &token),
+            pending: pending_of(&env, &token),
+        }
     }
 
     pub fn invoice(env: Env, id: u64) -> Option<Invoice> {
@@ -528,6 +653,7 @@ impl Treasury {
             if note.id != id || note.token != token || note.from != from || note.amount != amount {
                 panic_with_error!(&env, Error::NotAttested);
             }
+            settle_note(&env, &reference);
         }
 
         let mut invoice = match Self::invoice(env.clone(), id) {
@@ -636,15 +762,28 @@ impl Treasury {
         reclaim_after_of(&env)
     }
 
-    /// Admin-only: change that period, between five minutes and ninety days.
+    /// Admin-only: change that period, between five minutes and ninety days. Once a guardian is
+    /// set, only `set_reclaim_after_signed` does this.
     pub fn set_reclaim_after(env: Env, seconds: u64) {
         Self::admin(env.clone()).require_auth();
-        if !(RECLAIM_AFTER_MIN..=RECLAIM_AFTER_MAX).contains(&seconds) {
-            panic_with_error!(&env, Error::InvalidPeriod);
+        if has_guardian(&env) {
+            panic_with_error!(&env, Error::GuardianRequired);
         }
-        env.storage()
-            .instance()
-            .set(&DataKey::ReclaimAfter, &seconds);
+        store_reclaim_after(&env, seconds);
+    }
+
+    /// With a guardian set: change the period with the admin's signature and the guardian's
+    /// approval of exactly these seconds.
+    pub fn set_reclaim_after_signed(
+        env: Env,
+        seconds: u64,
+        guardian: BytesN<1952>,
+        signature: BytesN<3309>,
+    ) {
+        Self::admin(env.clone()).require_auth();
+        let subject = period_subject(&env, seconds);
+        require_guardian(&env, &guardian, &signature, APPROVE_RECLAIM_AFTER, &subject);
+        store_reclaim_after(&env, seconds);
     }
 
     /// A payer takes back what it paid into invoice `id`, the invoice still holds and the
@@ -718,12 +857,37 @@ impl Treasury {
         bound_id(&env, &recipients, &salt)
     }
 
-    /// Admin-only: appoint the watchtower, a key held apart from the operator.
+    /// Admin-only: appoint the watchtower, a key held apart from the operator. Once a guardian
+    /// is set, only `set_watchtower_signed` does this.
     pub fn set_watchtower(env: Env, watchtower: Address) {
         Self::admin(env.clone()).require_auth();
+        if has_guardian(&env) {
+            panic_with_error!(&env, Error::GuardianRequired);
+        }
         env.storage()
             .instance()
             .set(&DataKey::Watchtower, &watchtower);
+    }
+
+    /// With a guardian set: appoint the watchtower with the admin's signature and the guardian's
+    /// approval of exactly this address. A stolen admin key cannot put a watchtower of its own in.
+    pub fn set_watchtower_signed(
+        env: Env,
+        watchtower: Address,
+        guardian: BytesN<1952>,
+        signature: BytesN<3309>,
+    ) {
+        Self::admin(env.clone()).require_auth();
+        let subject = address_subject(&env, &watchtower);
+        require_guardian(&env, &guardian, &signature, APPROVE_WATCHTOWER, &subject);
+        env.storage()
+            .instance()
+            .set(&DataKey::Watchtower, &watchtower);
+    }
+
+    /// The 32 bytes the guardian signs to approve `address` for a role (SHA-256 of its XDR).
+    pub fn address_subject(env: Env, address: Address) -> BytesN<32> {
+        address_subject(&env, &address)
     }
 
     /// The watchtower notes a deposit as the token's transfer event shows it: the invoice id it
@@ -759,12 +923,13 @@ impl Treasury {
             &key,
             &Note {
                 id,
-                token,
+                token: token.clone(),
                 from: from.clone(),
                 amount,
             },
         );
         keep(&env, &key);
+        count_note(&env, &reference, &token, amount);
         Noted {
             id,
             from,
@@ -795,7 +960,7 @@ impl Treasury {
             .unwrap_or_else(|| panic_with_error!(&env, Error::UnknownNote));
         note.from.require_auth();
         require_silence(&env);
-        let seen = DataKey::Seen(reference);
+        let seen = DataKey::Seen(reference.clone());
         if env.storage().persistent().has(&seen) {
             panic_with_error!(&env, Error::AlreadyHandled);
         }
@@ -804,6 +969,7 @@ impl Treasury {
         }
         env.storage().persistent().set(&seen, &true);
         keep(&env, &seen);
+        settle_note(&env, &reference);
         env.storage().persistent().remove(&key);
         token::Client::new(&env, &note.token).transfer(
             &env.current_contract_address(),
@@ -836,16 +1002,21 @@ impl Treasury {
             if note.token != token || note.from != to || amount > note.amount {
                 panic_with_error!(&env, Error::NotAttested);
             }
+            settle_note(&env, &reference);
         }
         move_unallocated(&env, &token, &to, amount);
         env.storage().persistent().set(&seen, &true);
         keep(&env, &seen);
     }
 
-    /// The admin moves money that is NOT credited to any invoice. The operator cannot: a deposit
-    /// it has not recorded yet is exactly such money. Credited money is out of anyone's reach.
+    /// The admin moves money that is NOT credited to any invoice and NOT noted by the watchtower
+    /// as someone's deposit. The operator cannot: a deposit it has not recorded yet is exactly
+    /// such money. Credited and noted money is out of the admin's reach.
     pub fn withdraw(env: Env, token: Address, to: Address, amount: i128) {
         Self::admin(env.clone()).require_auth();
+        if amount > 0 && held(&env, &token) - allocated_of(&env, &token) - pending_of(&env, &token) < amount {
+            panic_with_error!(&env, Error::InsufficientUnallocated);
+        }
         move_unallocated(&env, &token, &to, amount);
     }
 
@@ -859,14 +1030,16 @@ impl Treasury {
         guardian_nonce_of(&env)
     }
 
-    /// The exact bytes the guardian signs to approve `action` (1: new code, 2: new guardian) on
-    /// `subject` next, so a signer can ask the contract instead of rebuilding them.
+    /// The exact bytes the guardian signs to approve `action` (1: new code, 2: new guardian,
+    /// 3: new operator, 4: new watchtower, 5: new waiting period) on `subject` next, so a signer
+    /// can ask the contract instead of rebuilding them.
     pub fn guardian_message(env: Env, action: u32, subject: BytesN<32>) -> Bytes {
         guardian_message(&env, guardian_nonce_of(&env), action as u8, &subject)
     }
 
-    /// Admin-only, and only once: put code changes behind a post-quantum key. From here on the
-    /// admin alone can neither change the code nor take the guardian away.
+    /// Admin-only, and only once: put every rule change behind a post-quantum key. From here on
+    /// the admin alone can change neither the code, the operator, the watchtower nor the waiting
+    /// period, and cannot take the guardian away.
     pub fn set_guardian(env: Env, key: BytesN<1952>) {
         Self::admin(env.clone()).require_auth();
         if env.storage().instance().has(&DataKey::Guardian) {

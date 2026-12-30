@@ -14,15 +14,24 @@ import { invoicesRoutes } from "./http/routes/invoices";
 import { labRoutes } from "./http/routes/lab";
 import { merchantsRoutes } from "./http/routes/merchants";
 import { paywallRoutes } from "./http/routes/paywall";
+import { solvencyRoutes } from "./http/routes/solvency";
 import { subscriptionsRoutes } from "./http/routes/subscriptions";
 import { systemRoutes } from "./http/routes/system";
 import { walletsRoutes } from "./http/routes/wallets";
 import { securityHeaders } from "./http/security";
 import { networkName } from "./network";
 import { connectSnapshotDb, createSnapshotter, restoreSnapshot } from "./snapshot";
+import type { RuleAttempt, SolvencyReader } from "./solvency";
 
 /** `snapshot`: the Postgres copy restored before this call (see src/snapshot.ts), kept up to date from here. */
-export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; generation: number } } = {}) => {
+export const createApp = (
+  config: Config,
+  opts: {
+    snapshot?: { pool: pg.Pool; generation: number };
+    solvencyReader?: SolvencyReader;
+    tryRuleChanges?: (admin: string) => Promise<RuleAttempt[]>;
+  } = {},
+) => {
   const ctx = createContext(config);
   const { db, poller, webhooks, settler, refunder } = ctx;
   const snapshotter = opts.snapshot
@@ -94,6 +103,7 @@ export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; ge
   systemRoutes(app, ctx, snapshotter);
   merchantsRoutes(app, ctx);
   walletsRoutes(app, ctx);
+  solvencyRoutes(app, ctx, opts.solvencyReader, opts.tryRuleChanges);
   invoicesRoutes(app, ctx);
   checkoutRoutes(app, ctx);
   accountsRoutes(app, ctx);
@@ -113,6 +123,9 @@ export const createApp = (config: Config, opts: { snapshot?: { pool: pg.Pool; ge
   // The "operator is gone" lab. The page explains itself when the lab is switched off.
   app.get("/wallets", (_req, res) => {
     res.sendFile(path.join(publicDir, "wallets.html"));
+  });
+  app.get("/solvency", (_req, res) => {
+    res.sendFile(path.join(publicDir, "solvency.html"));
   });
   app.get("/lab", (_req, res) => {
     res.sendFile(path.join(publicDir, "lab.html"));

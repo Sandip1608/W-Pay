@@ -44,26 +44,26 @@ network's answer to each. The contract's 47 tests cover the rest.
    split between "owed to the merchant" and "the payer's" when the operator is gone. A dishonest
    operator could report too much or too little before disappearing. Either way the money reaches
    the merchant or the payer.
-3. **The admin key.** `upgrade` can replace the code, and with it every rule here. Today the admin
-   and the operator are the same account. Before a treasury holds meaningful sums the admin role
-   should move to a multisig account (`docs/MAINNET.md`); a timelock on upgrades is not built.
-   The admin can narrow this trust with a **guardian**: after `set_guardian`, the code changes only
-   through `upgrade_signed`, which needs the admin's signature and an ML-DSA-65 signature over
-   network id ‖ treasury address ‖ approval number ‖ action ‖ code hash, verified by the network
-   (Protocol 30, CAP-87). The admin cannot remove or replace the guardian without the guardian's
-   own signature. What that leaves trusted: the admin and the guardian acting together, and the
-   guardian's seed not being lost, because without it the code can never change again. The main
-   testnet treasury has no guardian set; the mechanism was run on a trial treasury
-   ([Evidence](EVIDENCE.md)).
+3. **The admin key and the guardian, together.** `upgrade` can replace the code, and with it every
+   rule here; `set_operator`, `set_watchtower` and `set_reclaim_after` choose who is trusted. Once a
+   **guardian** is set, each of these works only through its `_signed` form, which needs the
+   admin's signature and an ML-DSA-65 signature over network id ‖ treasury address ‖ approval
+   number ‖ action ‖ subject (the code hash, the SHA-256 of the new address, or the new period),
+   verified by the network (Protocol 30, CAP-87). The admin cannot remove or replace the guardian
+   without the guardian's own signature. What that leaves trusted: the admin and the guardian
+   acting together, and the guardian's seed not being lost, because without it the code and the
+   keys can never change again. The main testnet treasury has had a guardian since 30 December
+   2026 ([Evidence](EVIDENCE.md)); a timelock on rule changes is not built.
 4. **The watchtower alone, for money not credited to an invoice.** A dishonest watchtower could
    note a deposit that never happened, and after the operator's silence its named sender could
    take that amount out of money that is not credited to any invoice. Credited money is out of
    its reach. A watchtower that stops noting stops new deposits from being recorded; their
    senders are not at risk, but payouts wait until it is back or the admin appoints another.
-5. **The admin and the operator being one key, as in the demo.** `withdraw` (money not credited
-   to any invoice) and `set_watchtower` are the admin's. Where one hot key is both, whoever holds
-   it can appoint their own watchtower. Give the operator its own key (`set_operator`) and keep
-   the admin's cold.
+5. **The admin and the operator being one key, as in the demo.** With the guardian set, that key
+   cannot appoint its own watchtower or operator, change the waiting period or the code. What it
+   can still do as admin is `withdraw` money nobody is owed: not credited to an invoice and not
+   noted by the watchtower. A deposit in the minutes between its arrival and the watchtower's note
+   is such money. Give the operator its own key and keep the admin's cold to close that too.
 
 ## Known limits
 

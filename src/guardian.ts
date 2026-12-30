@@ -1,6 +1,7 @@
 /**
- * The treasury's guardian: a post-quantum (ML-DSA-65, FIPS 204) key that has to approve every code
- * change once the admin has set it. The contract verifies its signatures with the network's own
+ * The treasury's guardian: a post-quantum (ML-DSA-65, FIPS 204) key that has to approve every rule
+ * change once the admin has set it: new code, a new operator, a new watchtower, a new waiting period
+ * or a new guardian. The contract verifies its signatures with the network's own
  * ML-DSA check (Protocol 30, CAP-87); this file is the signing side, for a machine that is offline
  * most of the time. Nothing in the server imports it.
  */
@@ -14,6 +15,19 @@ export const GUARDIAN_CONTEXT = Buffer.from("w-pay treasury guardian v1");
 /** What one signature approves. */
 export const APPROVE_UPGRADE = 1;
 export const APPROVE_GUARDIAN = 2;
+export const APPROVE_OPERATOR = 3;
+export const APPROVE_WATCHTOWER = 4;
+export const APPROVE_RECLAIM_AFTER = 5;
+
+/** The 32 bytes the guardian signs to approve an address for a role: SHA-256 of its XDR. */
+export const addressSubject = (address: string): Buffer => Buffer.from(hash(new Address(address).toScVal().toXDR()));
+
+/** The 32 bytes the guardian signs to approve a waiting period: the seconds, big-endian, at the end. */
+export const periodSubject = (seconds: bigint): Buffer => {
+  const subject = Buffer.alloc(32);
+  subject.writeBigUInt64BE(seconds, 24);
+  return subject;
+};
 
 const seedBytes = (seedHex: string): Buffer => {
   if (!/^[0-9a-f]{64}$/i.test(seedHex)) throw new Error("the guardian seed is 32 bytes, written as 64 hex characters");

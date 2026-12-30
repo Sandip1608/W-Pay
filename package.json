@@ -23,6 +23,7 @@
     "watchtower": "tsx scripts/watchtower.ts",
     "verify:evidence": "tsx scripts/verify-evidence.ts",
     "verify:wasm": "tsx scripts/verify-wasm.ts",
+    "verify:solvency": "tsx scripts/verify-solvency.ts",
     "build:wallets": "tsx scripts/build-wallets.ts",
     "pretest": "tsx scripts/build-wallets.ts",
     "test": "tsx --test test/*.test.ts",

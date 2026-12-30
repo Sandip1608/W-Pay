@@ -24,3 +24,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify:evidence
+      # The treasury holds at least what it owes, every liability is found, and the admin key alone
+      # changes no rule. Read from the public RPC, with no key.
+      - run: npm run verify:solvency
