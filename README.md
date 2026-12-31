@@ -13,6 +13,8 @@ invoice addresses (`W...` = `C...` + a `uint64` id). No memos, no account per cu
 can be put behind a post-quantum key as well, checked by the network itself (**CAP-87**, ML-DSA, also new in
 Protocol 30). Built for *Stellar Hacks: Full Orbit*. Runs on testnet.
 
+**[Watch the demo video](https://youtu.be/DXpSyUhYal4)** (4:29).
+
 **Try it: [w-pay.onrender.com](https://w-pay.onrender.com)** (testnet). [Dashboard](https://w-pay.onrender.com) ·
 [**marketplace**](https://w-pay.onrender.com/market) · [demo store](https://w-pay.onrender.com/store) ·
 [the "operator is gone" lab](https://w-pay.onrender.com/lab) · [which wallets can pay a `W...` address](https://w-pay.onrender.com/wallets).

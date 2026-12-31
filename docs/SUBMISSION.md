@@ -9,7 +9,7 @@ Text, links and the demo video's chapters for the DoraHacks entry. Scoring is wo
 | --- | --- |
 | Live demo (Stellar testnet) | <https://w-pay.onrender.com> · [marketplace](https://w-pay.onrender.com/market) · [the "operator is gone" lab](https://w-pay.onrender.com/lab) · [wallets](https://w-pay.onrender.com/wallets) |
 | Repository | <https://github.com/Sandip1608/W-Pay> |
-| Demo video (4:29) | **VIDEO LINK: add after uploading** |
+| Demo video (4:29) | <https://youtu.be/DXpSyUhYal4> |
 | Treasury contract | [`CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3`](https://stellar.expert/explorer/testnet/contract/CDQH3DSN3YN63Z3FHVN4ATV37IJHG3DIAI6Q2XW4TQS75NQXFIXJMPL3) |
 | Every claim, with its transaction | [docs/EVIDENCE.md](EVIDENCE.md) |
 
@@ -113,8 +113,8 @@ The real Varial (Freighter) extension signs the payment on camera.
 
 Ticked items were checked on 29 December 2026.
 
-- [ ] Repository is public. (The GitHub watchtower's schedule starts by itself once it is.)
-- [ ] GitHub repository description and website are set.
+- [x] Repository is public. (The GitHub watchtower's schedule starts by itself once it is.)
+- [x] GitHub repository description and website are set.
 - [x] Hosted demo is up and its URL is at the top of the README.
 - [ ] Video is uploaded (YouTube, unlisted) and linked in the README, in **Links** above and in the DoraHacks entry.
 - [x] `npm run check` and every workflow on `main` (CI, evidence, contract build) are green, so the README badges are too.
